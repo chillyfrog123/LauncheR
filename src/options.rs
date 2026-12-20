@@ -61,6 +61,7 @@ impl Editor {
 }
 impl LauncheR {
     pub(super) fn open_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_id += 1;
         self.app = None;
         let draft = native::active();
         self.options = Some(Editor {

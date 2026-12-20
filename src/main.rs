@@ -51,6 +51,8 @@ struct LauncheR {
     selected: usize,
     loading: bool,
     failed: bool,
+    panel_id: u64,
+    launching: std::collections::HashSet<String>,
     brand_icon: Arc<RenderImage>,
     command_icon: Arc<RenderImage>,
     icons: HashMap<String, Option<Arc<RenderImage>>>,
@@ -98,6 +100,8 @@ impl LauncheR {
             selected: 0,
             loading: true,
             failed: false,
+            panel_id: 0,
+            launching: Default::default(),
             brand_icon: icons::brand_icon(),
             command_icon: icons::command(),
             icons: HashMap::new(),
@@ -132,6 +136,7 @@ impl LauncheR {
         cx.notify();
     }
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_id += 1;
         self.app = None;
         self.options = None;
         native::stop_recording();
@@ -196,18 +201,41 @@ impl LauncheR {
             return;
         }
         if let Some(&id) = self.hits.get(i) {
-            if native::open(&self.entries[id].target) {
-                let path = self.entries[id].target.clone();
-                self.recent.retain(|p| p != &path);
-                self.recent.insert(0, path);
-                self.recent.truncate(search::LIMIT);
-                native::hide(self.hwnd)
-            } else {
-                self.failed = true;
-                cx.notify()
-            }
+            self.open_target(self.entries[id].target.clone(), true, cx);
         }
     }
+
+    fn open_target(&mut self, target: String, from_search: bool, cx: &mut Context<Self>) {
+        if !self.launching.insert(target.clone()) {
+            return;
+        }
+        let panel_id = self.panel_id;
+        let query = self.query.clone();
+        let result = native::open(target.clone());
+        cx.spawn(async move |this, cx| {
+            let opened = result.recv().await.unwrap_or(false);
+            let _ = this.update(cx, |this, cx| {
+                this.launching.remove(&target);
+                if opened && from_search {
+                    this.recent.retain(|p| p != &target);
+                    this.recent.insert(0, target);
+                    this.recent.truncate(search::LIMIT);
+                }
+                // A slow launch must not dismiss a new search or editor.
+                if this.panel_id != panel_id || this.query != query || !native::visible(this.hwnd) {
+                    return;
+                }
+                if opened {
+                    native::hide(this.hwnd);
+                } else if from_search {
+                    this.failed = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.rows();
         match event.keystroke.key.as_str() {
@@ -578,9 +606,8 @@ fn main() {
                 if handle
                     .update(cx, |this, window, cx| match event {
                         Event::Launch(target) => {
-                            if this.entries.iter().any(|e| e.target == target && e.prefs.shortcut.is_some())
-                                && native::open(&target) {
-                                native::hide(hwnd);
+                            if this.entries.iter().any(|e| e.target == target && e.prefs.shortcut.is_some()) {
+                                this.open_target(target, false, cx);
                             }
                         }
                         Event::Toggle if native::visible(hwnd) => native::hide(hwnd),

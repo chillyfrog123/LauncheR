@@ -111,19 +111,46 @@ pub fn error() {
         );
     }
 }
-pub fn open(target: &str) -> bool {
+// Shell handlers can pump messages. Never run one inside a GPUI update:
+// an icon completion can otherwise re-enter the mutably borrowed app.
+pub fn open(target: String) -> async_channel::Receiver<bool> {
+    let (tx, rx) = async_channel::bounded(1);
+    // A failed spawn closes the channel, reported as a launch failure.
+    let _ = std::thread::Builder::new().name("shell-launch".into()).spawn(move || {
+        let _ = tx.try_send(open_on_worker(&target));
+    });
+    rx
+}
+
+fn open_on_worker(target: &str) -> bool {
+    use windows_sys::Win32::System::Com::*;
     let path: Vec<_> = target.encode_utf16().chain([0]).collect();
     unsafe {
-        ShellExecuteW(
-            null_mut(),
-            w!("open"),
-            path.as_ptr(),
-            null_mut(),
-            null_mut(),
-            SW_SHOWNORMAL,
-        ) as isize
-            > 32
+        if CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) < 0 {
+            return false;
+        }
+        // Finish shell dispatch before this short-lived STA exits.
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: w!("open"),
+            lpFile: path.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        let ok = ShellExecuteExW(&mut info) != 0;
+        CoUninitialize();
+        ok
     }
+}
+
+#[test]
+fn missing_shortcut_reports_failure_from_shell_worker() {
+    let path = std::env::temp_dir().join(format!("missing-launch-{}.lnk", std::process::id()));
+    assert!(!path.exists());
+    let result = open(path.to_string_lossy().into_owned());
+    assert_eq!(result.recv_blocking(), Ok(false));
+    assert!(result.recv_blocking().is_err());
 }
 
 #[derive(Default, Copy, Clone)]
