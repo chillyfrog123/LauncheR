@@ -1,51 +1,50 @@
-# LauncheR
+<div align="center">
+  <img src="icons/LauncheR.png" width="88" alt="">
+  <h1>LauncheR</h1>
+  <p>A keyboard-first app launcher for Windows, built with Rust and GPUI.</p>
+  <p><strong><a href="https://github.com/chillyfrog123/LauncheR/releases/latest">Download for Windows</a></strong> · <a href="docs/usage.md">User guide</a> · <a href="docs/usage.md#building">Build from source</a></p>
+  <img src="docs/images/search.png" width="704" alt="Typing win in LauncheR finds Windows Tools, Windows Security, PowerShell and Media Player">
+  <p>Tap <kbd>Win</kbd>, type a name or initials, and press <kbd>Enter</kbd>.</p>
+</div>
 
-Extract the ZIP before running anything. Double-click LauncheR.exe to try the portable build. It starts in the notification area. To start at sign-in, exit the portable instance from its tray menu and run Install.cmd. The installer copies the app to %LOCALAPPDATA%\Programs\LauncheR and creates a per-user Startup shortcut. Keep the extracted setup files for removal.
+## Start with the apps you use
 
-Open Options → Theme to preview Prism, Windows 11 or Windows 10, choose Light or Dark, and click Save. Prism in dark mode is the default. Use @light or @dark to change the theme. The panel uses the Modeldeck Prism palette and requests acrylic blur from Windows. The choice is saved in %LOCALAPPDATA%\LauncheR\theme.txt.
+Open LauncheR on the monitor under your pointer. Before you type, Quick Access shows common apps and recent picks from this session. Start typing to narrow the list. If the name slips your mind, try initials like `wp` for Windows PowerShell.
 
-Up to ten results appear at a time in a vertical list centered on the monitor under your pointer. The search box stays above the list as it shrinks. Options opens on the same monitor as the pointer. Tap either Windows key, left-click Start or click the tray icon. Type an app name or initials, navigate with Up and Down, and press Enter. Click a result to launch it. Escape, pressing the shortcut again or switching away closes the panel. Quick Access uses common apps plus selections from this session. Right-click the tray icon for **Options** or **Quit**. Refresh apps is inside Options.
+| Prism · Dark | Windows 11 · Light |
+| :---: | :---: |
+| ![Quick Access in dark Prism](docs/images/quick.png) | ![Quick Access in light Windows 11 style](docs/images/light.png) |
 
-## Keyboard and app settings
+## Give an app a shorter name
 
-Tab and Shift+Tab cycle through results. Up and Down work while searching. Left and Right cycle when the field is empty and move the caret when editing text.
+Select Calculator and press <kbd>Shift</kbd> + <kbd>Enter</kbd>. Add `math` as an alias and press <kbd>Enter</kbd> to save. Next time, searching for `math` brings up Calculator.
 
-Press Shift+Enter on an app. Set up to two searchable aliases, hide or restore the entry, and record a global launch shortcut. Tab or Up and Down move between controls. Space activates the selected button. Ctrl+Z undoes an unsaved change, Enter saves and Esc cancels. Preferences are stored by app target in %LOCALAPPDATA%\LauncheR\apps.json.
+<p align="center"><img src="docs/images/app.png" width="620" alt="Calculator settings with calc and math aliases and the Ctrl + M + C shortcut"></p>
 
-Choose Record shortcut and hold Ctrl, then D, then S together before releasing to record Ctrl+D+S. Use the same order to launch that app while Prism is running. Ctrl+D alone is deferred until release. Use Ctrl or Alt with letters or digits, optionally Shift, or a function key except F12. The shortcut takes priority over other programs, so avoid combinations you already use. Clear removes the shortcut after saving.
+Each app can have two aliases and a global shortcut. In this example, hold <kbd>Ctrl</kbd>, then <kbd>M</kbd>, then <kbd>C</kbd> together to open Calculator directly. You can even hide an app from search and keep its shortcut.
 
-In Options, Tab switches General and Theme. On General, use arrows or A/D to move and Space to activate. On Theme, Up/Down switches between the style and color rows. Left/Right or A/D changes the value. Ctrl+Z undoes an unsaved change. Enter saves.
+## Run commands from search
 
-## Commands
+Type `@` to see the available commands. Use `@light` or `@dark` to switch modes, `@hidden` to restore hidden apps, and `@options` to change your settings.
 
-Type @ to see only commands. Ordinary searches show app names beginning with the query, then other names containing it, then commands in the same order. Scroll or use the arrow keys to reach more results. Initials and fuzzy matches are a fallback when nothing matches directly. Press Enter or click a result to run it.
+<p align="center"><img src="docs/images/commands.png" width="650" alt="Command results for light mode, hidden apps, options and quitting LauncheR"></p>
 
-- In light mode, @dark switches to dark mode.
-- In dark mode, @light switches to light mode.
-- @hidden lists hidden apps. Enter opens their settings. Choose Unhide and save. Hidden apps keep their global shortcuts.
-- @options opens the same settings as the tray menu.
-- @quit exits LauncheR and restores normal Start behavior until you reopen it.
+## Choose your Windows style
 
-## Changing the shortcut
+Open **Options → Theme** to preview Prism, Windows 11 or Windows 10. Each style supports light and dark modes. Press <kbd>Enter</kbd> to save or <kbd>Esc</kbd> to cancel.
 
-Win is the default. In Options, click Record shortcut, hold the desired keys together (for example Ctrl + Shift + K), release them, and choose Save. Recording only runs while Options has focus. Esc cancels recording. Combine Ctrl, Alt or Win with a letter, digit or Space. A function key can be used alone except F12. Use Reset to Win and Save to restore the default. Escape or Cancel discards changes.
+<p align="center"><img src="docs/images/themes.png" width="530" alt="Theme options with Prism, Windows 11 and Windows 10 previews and a light or dark toggle"></p>
 
-The shortcut takes effect immediately and is saved in %LOCALAPPDATA%\LauncheR\shortcut.txt. A custom shortcut returns the Windows key to Windows. Left-clicking Start still opens LauncheR. If Windows refuses a new combination, the existing shortcut stays active. If the saved combination is unavailable at startup, Win is used for that session.
+## Get started
 
-Exiting releases the hooks and restores normal Start behavior immediately. Run Uninstall.cmd after exiting to remove the installed copy and Startup shortcut. If the tray icon is inaccessible, end LauncheR.exe in Task Manager.
+1. Download the **LauncheR ZIP** from the [latest release](https://github.com/chillyfrog123/LauncheR/releases/latest) and extract it.
+2. Run `LauncheR.exe`. The orange icon appears in the notification area.
+3. Tap <kbd>Win</kbd> or click Start. Use <kbd>↑</kbd> and <kbd>↓</kbd> to select an app, <kbd>Enter</kbd> to open it and <kbd>Esc</kbd> to dismiss the panel.
 
-The app uses local Start menu shortcuts and Windows Get-StartApps. The global keyboard and mouse hooks distinguish Win taps, chords and taskbar clicks. Shortcut recording saves only the chosen bindings. Windows shortcuts that require physical key input, elevated windows, exclusive fullscreen applications and secure desktops can behave differently. Start button detection depends on Explorer exposing StartButton through UI Automation. A Windows Search panel already in front can keep focus. Close it with Escape first.
+**Prefer the usual Windows key?** Record a different shortcut in **Options → General**. Clicking Start still opens LauncheR. Choose **Quit** from the tray to restore normal Start behavior.
 
-The executable is unsigned. A downloaded archive may be subject to Windows security or organizational restrictions.
+**Want it at sign-in?** Quit the portable copy and run `Install.cmd` from the extracted folder. The executable is unsigned. See the [user guide](docs/usage.md) for shortcut behavior, Windows limitations and removal instructions.
 
-## Building
+---
 
-Use Rust stable for x86_64-pc-windows-msvc with the Visual Studio C++ build tools and Windows SDK. Run cargo build --release --locked and cargo test --release --locked. The optional ignored tests query the interactive Windows taskbar and app index. Package target/release/LauncheR.exe, GPUI-LICENSE and the files in packaging together.
-
-The text field adapts the GPUI 0.3.0 input example under Apache-2.0. See GPUI-LICENSE.
-
-
-
-
-
-
+<sub>Screenshots show LauncheR v0.1.0 with sample shortcuts and preferences. Built with Rust and GPUI. <a href="GPUI-LICENSE">GPUI license</a></sub>
