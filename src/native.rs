@@ -1,0 +1,677 @@
+use crate::Event;
+use std::{cell::Cell, ptr::null_mut, sync::OnceLock};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
+
+use crate::shortcut::Shortcut;
+use std::sync::atomic::{AtomicI32, Ordering};
+static ACTIVE: AtomicI32 = AtomicI32::new(0);
+use crate::recorder::{Recorder, Update};
+use std::sync::Mutex;
+static RECORDING: Mutex<Option<(usize, Recorder)>> = Mutex::new(None);
+pub fn record(hwnd: HWND) {
+    *RECORDING.lock().unwrap() = Some((hwnd as usize, Recorder::default()));
+}
+pub fn record_app(hwnd: HWND) {
+    *RECORDING.lock().unwrap() = Some((hwnd as usize, Recorder::app()));
+}
+pub fn stop_recording() {
+    *RECORDING.lock().unwrap() = None;
+}
+fn capture(key: u16, down: bool) -> bool {
+    let Ok(mut session) = RECORDING.try_lock() else {
+        return false;
+    };
+    let Some((hwnd, recorder)) = session.as_mut() else {
+        return false;
+    };
+    if !foreground(*hwnd as HWND) {
+        *session = None;
+        send(Event::Recorded(Update::Cancel));
+        return false;
+    }
+    if !down && !recorder.holds(key) {
+        return false;
+    }
+    if let Some(update) = recorder.step(key, down) {
+        if !matches!(update, Update::Preview(_)) {
+            *session = None
+        }
+        send(Event::Recorded(update));
+    }
+    true
+}
+pub fn active() -> Shortcut {
+    Shortcut::decode(ACTIVE.load(Ordering::Acquire)).unwrap_or_default()
+}
+pub fn quit() {
+    send(Event::Quit)
+}
+pub fn refresh() {
+    send(Event::Refresh)
+}
+pub fn change(hwnd: HWND, next: Shortcut, save: bool) -> Result<(), &'static str> {
+    if !next.valid() {
+        return Err("Use Ctrl, Alt or Win with a letter, digit or Space.");
+    }
+    let old = active();
+    let changed = next != old;
+    unsafe {
+        // Reserve the new combination before giving up the working one.
+        if changed
+            && next.key != 0
+            && RegisterHotKey(hwnd, next.id(), next.mods | MOD_NOREPEAT, next.key.into()) == 0
+        {
+            return Err("That shortcut is unavailable. Try another combination.");
+        }
+        if save && next.save().is_err() {
+            if changed && next.key != 0 {
+                UnregisterHotKey(hwnd, next.id());
+            }
+            return Err("Couldn’t save your shortcut. Check folder permissions.");
+        }
+        if changed && old.key != 0 {
+            UnregisterHotKey(hwnd, old.id());
+        }
+    }
+    ACTIVE.store(next.id(), Ordering::Release);
+    tray(hwnd, NIM_MODIFY);
+    Ok(())
+}
+
+static EVENTS: OnceLock<async_channel::Sender<Event>> = OnceLock::new();
+static RESTART: OnceLock<u32> = OnceLock::new();
+const TRAY: u32 = WM_APP + 43;
+pub(crate) fn send(event: Event) {
+    if let Some(tx) = EVENTS.get() {
+        let _ = tx.try_send(event);
+    }
+}
+pub fn single() -> bool {
+    // Windows releases the named mutex handle when this process exits.
+    unsafe {
+        !CreateMutexW(null_mut(), 0, w!("Local\\GPUI.Launcher.0.1")).is_null()
+            && GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+pub fn error() {
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            w!("Could not start the LauncheR window, tray icon or Windows key hook."),
+            w!("LauncheR"),
+            MB_ICONERROR,
+        );
+    }
+}
+pub fn open(target: &str) -> bool {
+    let path: Vec<_> = target.encode_utf16().chain([0]).collect();
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            w!("open"),
+            path.as_ptr(),
+            null_mut(),
+            null_mut(),
+            SW_SHOWNORMAL,
+        ) as isize
+            > 32
+    }
+}
+
+#[derive(Default, Copy, Clone)]
+struct Tap {
+    held: u8,
+    candidate: bool,
+}
+impl Tap {
+    fn step(&mut self, key: u32, down: bool, modified: bool) -> (bool, bool) {
+        let bit = match key as u16 {
+            VK_LWIN => 1,
+            VK_RWIN => 2,
+            _ => {
+                self.candidate = false;
+                return (false, false);
+            }
+        };
+        if down {
+            if self.held & bit != 0 {
+                return (false, false);
+            }
+            self.candidate = self.held == 0 && !modified;
+            self.held |= bit;
+            (self.candidate, false)
+        } else {
+            let toggle = self.candidate && self.held == bit;
+            self.held &= !bit;
+            self.candidate = false;
+            (false, toggle)
+        }
+    }
+}
+thread_local! {static TAP:Cell<Tap>=Cell::new(Tap::default());}
+const REPLAY: usize = 0x45112;
+unsafe extern "system" fn keyboard(code: i32, w: usize, l: isize) -> isize {
+    unsafe {
+        if code == HC_ACTION as i32 {
+            let data = &*(l as *const KBDLLHOOKSTRUCT);
+            if data.dwExtraInfo != REPLAY && capture(data.vkCode as u16, data.flags & LLKHF_UP == 0)
+            {
+                return 1;
+            }
+            if data.dwExtraInfo != REPLAY
+                && data.flags & LLKHF_INJECTED == 0
+                && crate::chords::process(data.vkCode as u16, data.flags & LLKHF_UP == 0, REPLAY)
+            {
+                return 1;
+            }
+            if ACTIVE.load(Ordering::Acquire) != 0 && TAP.get().held == 0 {
+                return CallNextHookEx(null_mut(), code, w, l);
+            }
+            if data.dwExtraInfo != REPLAY {
+                let key = data.vkCode;
+                let down = data.flags & LLKHF_UP == 0;
+                let win = matches!(key as u16, VK_LWIN | VK_RWIN);
+                let modified = down
+                    && win
+                    && [VK_SHIFT, VK_CONTROL, VK_MENU]
+                        .iter()
+                        .any(|k| GetAsyncKeyState(*k as i32) < 0);
+                let mut tap = TAP.get();
+                let pending = tap.candidate;
+                let held = tap.held;
+                let (hold, toggle) = tap.step(key, down, modified);
+                TAP.set(tap);
+                if toggle {
+                    send(Event::Toggle);
+                    return 1;
+                }
+                if hold || (pending && tap.candidate) {
+                    return 1;
+                }
+                if pending {
+                    // Resolve a chord by restoring the deferred Win down immediately
+                    // before its companion key. The physical Win up passes through.
+                    let win_key = if held == 1 { VK_LWIN } else { VK_RWIN };
+                    let mut keys = [INPUT::default(); 2];
+                    keys[0].r#type = INPUT_KEYBOARD;
+                    keys[0].Anonymous.ki = KEYBDINPUT {
+                        wVk: win_key,
+                        dwFlags: KEYEVENTF_EXTENDEDKEY,
+                        dwExtraInfo: REPLAY,
+                        ..Default::default()
+                    };
+                    keys[1].r#type = INPUT_KEYBOARD;
+                    keys[1].Anonymous.ki = KEYBDINPUT {
+                        wVk: key as u16,
+                        wScan: data.scanCode as u16,
+                        dwFlags: if data.flags & LLKHF_EXTENDED != 0 {
+                            KEYEVENTF_EXTENDEDKEY
+                        } else {
+                            0
+                        },
+                        dwExtraInfo: REPLAY,
+                        ..Default::default()
+                    };
+                    let count = if down { 2 } else { 1 };
+                    if SendInput(count, keys.as_ptr(), size_of::<INPUT>() as i32) == 2 {
+                        return 1;
+                    }
+                }
+            }
+        }
+        CallNextHookEx(null_mut(), code, w, l)
+    }
+}
+fn tray(hwnd: HWND, action: u32) -> bool {
+    unsafe {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
+            uCallbackMessage: TRAY,
+            hIcon: LoadIconW(GetModuleHandleW(null_mut()), 1 as *const u16),
+            ..Default::default()
+        };
+        for (c, v) in data
+            .szTip
+            .iter_mut()
+            .zip(format!("LauncheR • {} to search", active().label()).encode_utf16())
+        {
+            *c = v
+        }
+        Shell_NotifyIconW(action, &data) != 0
+    }
+}
+unsafe extern "system" fn subclass(
+    hwnd: HWND,
+    msg: u32,
+    w: usize,
+    l: isize,
+    _: usize,
+    _: usize,
+) -> isize {
+    unsafe {
+        if Some(&msg) == RESTART.get() {
+            tray(hwnd, NIM_ADD);
+        }
+        if msg == WM_HOTKEY && w as i32 == active().id() && w != 0 {
+            send(Event::Toggle);
+            return 0;
+        }
+        if msg == WM_CLOSE {
+            hide(hwnd);
+            return 0;
+        }
+        if msg == TRAY {
+            match l as u32 {
+                WM_LBUTTONUP => send(Event::Toggle),
+                WM_RBUTTONUP => {
+                    let menu = CreatePopupMenu();
+                    AppendMenuW(menu, MF_STRING, 1, w!("Options"));
+                    AppendMenuW(menu, MF_STRING, 2, w!("Quit"));
+                    let mut p = POINT::default();
+                    GetCursorPos(&mut p);
+                    SetForegroundWindow(hwnd);
+                    let choice = TrackPopupMenu(
+                        menu,
+                        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                        p.x,
+                        p.y,
+                        0,
+                        hwnd,
+                        null_mut(),
+                    );
+                    DestroyMenu(menu);
+                    PostMessageW(hwnd, WM_NULL, 0, 0);
+                    match choice {
+                        1 => send(Event::Options),
+                        2 => quit(),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            return 0;
+        }
+        DefSubclassProc(hwnd, msg, w, l)
+    }
+}
+
+pub fn install(hwnd: HWND, tx: async_channel::Sender<Event>) -> bool {
+    hide(hwnd);
+    let _ = EVENTS.set(tx);
+    unsafe {
+        let _ = RESTART.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        SetWindowTextW(hwnd, w!("LauncheR"));
+        let icon = LoadIconW(GetModuleHandleW(null_mut()), 1 as *const u16);
+        for size in [ICON_SMALL, ICON_BIG] {
+            SendMessageW(hwnd, WM_SETICON, size as usize, icon as isize);
+        }
+        if SetWindowSubclass(hwnd, Some(subclass), 1, 0) == 0 || !tray(hwnd, NIM_ADD) {
+            return false;
+        }
+        // Dedicated message pump keeps the hook independent of rendering and indexing.
+        std::thread::spawn(|| {
+            std::thread::spawn(taskbar::watch);
+            let mouse = SetWindowsHookExW(
+                WH_MOUSE_LL,
+                Some(taskbar::mouse),
+                GetModuleHandleW(null_mut()),
+                0,
+            );
+            let hook = SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(keyboard),
+                GetModuleHandleW(null_mut()),
+                0,
+            );
+            if hook.is_null() || mouse.is_null() {
+                send(Event::Failed);
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            UnhookWindowsHookEx(mouse);
+            UnhookWindowsHookEx(hook);
+        });
+    }
+    true
+}
+pub fn remove(hwnd: HWND) {
+    if active().key != 0 {
+        unsafe {
+            UnregisterHotKey(hwnd, active().id());
+        }
+    }
+    tray(hwnd, NIM_DELETE);
+}
+pub fn visible(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd) != 0 }
+}
+pub fn hide(hwnd: HWND) {
+    stop_recording();
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+pub const WIDTH: i32 = 640;
+pub const HEADER: i32 = 60;
+pub const FOOTER: i32 = 34;
+pub const ROW: i32 = 34;
+pub const PAD: i32 = 8;
+const TOP: i32 = 1 + HEADER + PAD;
+const BOTTOM: i32 = 1 + FOOTER + PAD;
+pub const HEIGHT: i32 = TOP + BOTTOM + ROW * crate::search::LIMIT as i32;
+#[derive(Clone, Copy)]
+pub enum Panel {
+    Search(usize),
+    Options,
+}
+
+pub fn search_height(rows: usize) -> i32 {
+    TOP + BOTTOM + ROW * rows.clamp(1, crate::search::LIMIT) as i32
+}
+fn centered_panel(r: RECT, dpi: u32, panel: Panel) -> (i32, i32, i32, i32) {
+    let scale = |v: i32| (v * dpi as i32 + 48) / 96;
+    let available = (r.bottom - r.top - 16).max(1);
+    let (width, full_height, height, anchor) = match panel {
+        Panel::Options => (530, 334, 334, 167),
+        Panel::Search(n) => (
+            WIDTH,
+            HEIGHT,
+            search_height(n),
+            TOP + ROW * crate::search::LIMIT as i32 / 2,
+        ),
+    };
+    let w = scale(width).min((r.right - r.left - 16).max(1));
+    let full = scale(full_height).min(available);
+    let y = (r.top + (r.bottom - r.top) / 2 - scale(anchor))
+        .clamp(r.top + 8, (r.bottom - full - 8).max(r.top + 8));
+    (
+        r.left + (r.right - r.left - w) / 2,
+        y,
+        w,
+        scale(height).min(full),
+    )
+}
+
+unsafe fn clip_panel(hwnd: HWND, w: i32, h: i32, dpi: u32, radius: i32) {
+    unsafe {
+        // Deliver the final client size after GPUI releases the active window update.
+        PostMessageW(
+            hwnd,
+            WM_SIZE,
+            SIZE_RESTORED as usize,
+            ((h << 16) | w) as isize,
+        );
+        // Let DWM antialias the full panel on Windows 11. Older versions use a region.
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmSetWindowAttribute(hwnd: HWND, attr: u32, value: *const u32, len: u32) -> i32;
+        }
+        let preference = if radius == 0 { 1 } else { 2 };
+        if DwmSetWindowAttribute(hwnd, 33, &preference, 4) == 0 {
+            return;
+        }
+        if radius == 0 {
+            SetWindowRgn(hwnd, null_mut(), 1);
+            return;
+        }
+        let d = (2 * radius * dpi as i32 + 48) / 96;
+        let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
+        if !region.is_null() && SetWindowRgn(hwnd, region, 1) == 0 {
+            DeleteObject(region);
+        }
+    }
+}
+pub fn update_corners(hwnd: HWND, radius: i32) {
+    unsafe {
+        let mut r = RECT::default();
+        if GetClientRect(hwnd, &mut r) != 0 {
+            clip_panel(
+                hwnd,
+                r.right,
+                r.bottom,
+                windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd),
+                radius,
+            );
+        }
+    }
+}
+pub fn resize_results(hwnd: HWND, rows: usize, radius: i32) {
+    unsafe {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return;
+        }
+        let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+        let (_, _, w, h) = centered_panel(info.rcMonitor, dpi, Panel::Search(rows));
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r) != 0 && (r.right - r.left, r.bottom - r.top) != (w, h) {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                w,
+                h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            clip_panel(hwnd, w, h, dpi, radius);
+        }
+    }
+}
+
+pub fn show_panel(hwnd: HWND, window: &mut gpui::Window, panel: Panel, radius: i32) {
+    unsafe {
+        let mut cursor = POINT::default();
+        if GetCursorPos(&mut cursor) == 0 {
+            cursor = POINT::default()
+        }
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return;
+        }
+        let (mut dpi, mut dy) = (96, 96);
+        if windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(monitor, 0, &mut dpi, &mut dy) < 0 {
+            dpi = 96
+        }
+        let (x, y, w, h) = centered_panel(info.rcMonitor, dpi, panel);
+        SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP as i32);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            w,
+            h,
+            SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOACTIVATE,
+        );
+        clip_panel(hwnd, w, h, dpi, radius);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+        if !foreground(hwnd) {
+            window.activate_window()
+        }
+        // First activation and cross-monitor DPI changes can restore a different
+        // rectangle. Reuse the opening coordinates even if the pointer has moved.
+        window.on_next_frame(move |_, _| {
+            let mut r = RECT::default();
+            if visible(hwnd) && GetWindowRect(hwnd, &mut r) != 0 && (r.left, r.top) != (x, y) {
+                SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_NOSIZE);
+            }
+        });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cursor_monitor_coordinates() {
+        let left = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let full = centered_panel(left, 96, Panel::Search(10));
+        assert_eq!(full, (-1280, 301, 640, 452));
+        assert_eq!(full.1 + TOP + 5 * ROW, 540);
+        assert_eq!(
+            centered_panel(left, 96, Panel::Search(3)),
+            (-1280, 301, 640, 214)
+        );
+        assert_eq!(
+            centered_panel(left, 96, Panel::Options),
+            (-1225, 373, 530, 334)
+        );
+        let above = RECT {
+            left: 1920,
+            top: -1440,
+            right: 4480,
+            bottom: 0,
+        };
+        assert_eq!(
+            centered_panel(above, 144, Panel::Search(10)),
+            (2720, -1079, 960, 678)
+        );
+    }
+    #[test]
+    fn win_chords() {
+        let mut t = Tap::default();
+        for key in [VK_LWIN as u32, VK_RWIN as u32] {
+            assert_eq!(t.step(key, true, false), (true, false));
+            assert_eq!(t.step(key, true, false), (false, false));
+            assert!(t.step(key, false, false).1);
+            t.step(key, true, false);
+            t.step(69, true, false);
+            assert!(!t.step(key, false, false).1);
+            assert_eq!(t.step(key, true, true), (false, false));
+            assert!(!t.step(key, false, false).1);
+        }
+    }
+}
+
+pub fn foreground(hwnd: HWND) -> bool {
+    unsafe { GetForegroundWindow() == hwnd }
+}
+// Query Explorer away from the mouse hook. If Windows doesn't expose a Start
+// button, leave that taskbar untouched.
+mod taskbar {
+    use super::*;
+    use std::{sync::Mutex, time::Duration};
+    use windows::Win32::{Foundation, System::Com::*, UI::Accessibility::*};
+    type Button = (usize, Foundation::RECT);
+    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+    thread_local! {static PRESSED:Cell<bool>=const{Cell::new(false)};}
+    fn locate(uia: &IUIAutomation) -> windows::core::Result<Vec<Button>> {
+        let mut buttons = vec![];
+        unsafe {
+            let filter =
+                uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &"StartButton".into())?;
+            for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+                let mut bar = null_mut();
+                loop {
+                    bar = FindWindowExW(null_mut(), bar, class, null_mut());
+                    if bar.is_null() {
+                        break;
+                    }
+                    if let Ok(root) = uia.ElementFromHandle(Foundation::HWND(bar))
+                        && let Ok(start) = root.FindFirst(TreeScope_Descendants, &filter)
+                        && let Ok(rect) = start.CurrentBoundingRectangle()
+                        && rect.right > rect.left
+                        && rect.bottom > rect.top
+                    {
+                        buttons.push((bar as usize, rect));
+                    }
+                }
+            }
+        }
+        Ok(buttons)
+    }
+    fn automation() -> windows::core::Result<IUIAutomation> {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        }
+    }
+    pub(super) fn watch() {
+        let Ok(uia) = automation() else { return };
+        loop {
+            let buttons = locate(&uia).unwrap_or_default();
+            if let Ok(mut cache) = BUTTONS.lock() {
+                *cache = buttons
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+    fn hit(p: POINT) -> bool {
+        let Ok(cache) = BUTTONS.try_lock() else {
+            return false;
+        };
+        cache.iter().any(|(bar, r)| {
+            p.x >= r.left
+                && p.x < r.right
+                && p.y >= r.top
+                && p.y < r.bottom
+                && unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) as usize == *bar }
+        })
+    }
+    pub(super) unsafe extern "system" fn mouse(code: i32, w: usize, l: isize) -> isize {
+        unsafe {
+            if code == HC_ACTION as i32 {
+                match w as u32 {
+                    WM_LBUTTONDOWN if hit((*(l as *const MSLLHOOKSTRUCT)).pt) => {
+                        PRESSED.set(true);
+                        return 1;
+                    }
+                    WM_LBUTTONUP if PRESSED.replace(false) => {
+                        if hit((*(l as *const MSLLHOOKSTRUCT)).pt) {
+                            send(Event::Toggle)
+                        }
+                        return 1;
+                    }
+                    _ => {}
+                }
+            }
+            CallNextHookEx(null_mut(), code, w, l)
+        }
+    }
+    #[test]
+    #[ignore]
+    fn local_taskbar() {
+        let uia = automation().unwrap();
+        let buttons = locate(&uia).unwrap();
+        assert!(!buttons.is_empty());
+        let r = buttons[0].1;
+        *BUTTONS.lock().unwrap() = buttons;
+        assert!(hit(POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2
+        }));
+        assert!(!hit(POINT {
+            x: r.right + 10,
+            y: r.top
+        }));
+    }
+}
