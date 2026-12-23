@@ -1,20 +1,19 @@
 # Maintainer guide
 
-The two application repositories stay private. The distribution repository is chillyfrog123/LauncheR-Plugins. Only the files explicitly listed by tools/Publish-Private.ps1 and its release assets go there. The script refuses to upload to a public repository. No visibility changes are automatic.
+LauncheR and TaskE have public source repositories. The signed plugin catalog and integration downloads are in chillyfrog123/LauncheR-Plugins. Never publish local build paths, credentials, signing keys, or logs. No visibility changes are automatic.
 
 ## Build and validate
 
-Run PowerShell 7 from a Visual Studio developer shell with the x64 Windows SDK, stable Rust MSVC, Node.js, Git and GitHub CLI. Build TaskE from its 0.6.3 integration branch or a subsequent compatible release. Use the same version numbers in source.json, the release metadata and packaging scripts.
+Run PowerShell 7 from a Visual Studio developer shell with the x64 Windows SDK, stable Rust MSVC, Node.js, Git and GitHub CLI. For a public standalone LauncheR release:
 
 ```powershell
-cargo test --locked --release
-cargo build --locked --release
-node catalog/verify.mjs
-./tools/Package-Store.ps1 -TaskEExe C:\path\to\TaskE.exe
-./tools/Publish-Private.ps1 -VerifyOnly
+./tools/Build-Public.ps1
 ```
 
-With the repository owner signed into GitHub CLI, run `./tools/Publish-Private.ps1`. It creates or reuses the private repository, commits the catalog, uploads versioned assets and compares each download to its original. It does not replace existing release assets. Reuse an existing ZIP file for retries, since packaging again can change ZIP metadata. Update the version list when publishing new downloads.
+This runs the release tests with build-path remapping, verifies the signed catalog, checks the executable for the build user's profile path, and creates a versioned ZIP and SHA256SUMS in dist/public. Review the package before uploading to LauncheR Releases. Verify its digest on GitHub before publishing. The ZIP is not Authenticode-signed; the plugin catalog has a separate signature.
+
+The previous Package-Store.ps1 and Publish-Private.ps1 scripts are retained for the historical 0.2.0 private catalog distribution only; do not use them to publish public builds. Never replace an existing release asset silently; choose a new version.
+
 
 ## Review a plugin
 
@@ -23,6 +22,6 @@ With the repository owner signed into GitHub CLI, run `./tools/Publish-Private.p
 3. Run `node catalog/verify.mjs`, rebuild the packages and check the resulting ZIPs. The app verifies the catalog signature, minimum versions, manifest hash and allowed fields. It accepts no commands or paths from plugin manifests.
 4. Version each plugin separately. The URL pattern for a manifest is `releases/download/AppName-v1.2.3/AppName.json`. Upload the asset before announcing an updated public catalog. Keep old versions available.
 
-## Private testing
+## Offline catalog testing
 
-The online endpoint is anonymous. While private, use the signed plugin ZIP as described in the user guide. The store remembers the location of that catalog. No GitHub token is stored in LauncheR. Review all distribution history and release files before changing the distribution repository's visibility in the future.
+The public online endpoint is anonymous. For offline import, use the signed plugin ZIP as described in the user guide. The store remembers the location of that catalog. No GitHub token is stored in LauncheR. Review distribution history and release files before publishing.
