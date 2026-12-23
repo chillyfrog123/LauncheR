@@ -24,7 +24,7 @@ pub fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
     let path = wide(path);
     unsafe {
         let session = Handle::new(WinHttpOpen(
-            w!("LauncheR-PluginStore/1"),
+            w!("LauncheR/1"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),

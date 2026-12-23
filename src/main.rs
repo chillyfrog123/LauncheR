@@ -14,6 +14,8 @@ mod results;
 mod search;
 mod store;
 mod store_ui;
+mod updates;
+mod update_ui;
 mod windows;
 use results::Hit;
 mod shortcut;
@@ -30,9 +32,9 @@ enum Event {
     Launch(String),
     Toggle,
     Options,
+    Updates,
     Recorded(recorder::Update),
     Quit,
-    Refresh,
     Failed,
     Index(Vec<Entry>, bool),
 }
@@ -58,6 +60,7 @@ struct LauncheR {
     windows: Vec<windows::OpenWindow>,
     picking: bool,
     store: store::Store,
+    updates: updates::State,
     scroll: ScrollHandle,
     hits: Vec<Hit>,
     selected: usize,
@@ -67,6 +70,7 @@ struct LauncheR {
     launching: std::collections::HashSet<String>,
     brand_icon: Arc<RenderImage>,
     command_icon: Arc<RenderImage>,
+    plugin_icon: Arc<RenderImage>,
     icons: HashMap<String, Option<Arc<RenderImage>>>,
     history: results::History,
 }
@@ -114,6 +118,7 @@ impl LauncheR {
                 catalog: store::Catalog::cached(),
                 ..Default::default()
             },
+            updates: updates::State::default(),
             scroll: ScrollHandle::new(),
             hits: vec![],
             selected: 0,
@@ -123,6 +128,7 @@ impl LauncheR {
             launching: Default::default(),
             brand_icon: icons::brand_icon(),
             command_icon: icons::command(),
+            plugin_icon: icons::plugin(),
             icons: HashMap::new(),
             history: results::History::load(),
         }
@@ -168,6 +174,7 @@ impl LauncheR {
         self.input.update(cx, |field, cx| field.reset(window, cx));
         self.query.clear();
         self.windows = windows::list();
+        self.reconnect_plugins(cx);
         self.refresh(cx);
         window.focus(&self.input.focus_handle(cx), cx);
         native::show_panel(
@@ -239,6 +246,7 @@ impl LauncheR {
                 }
             }
             Hit::Tab(id, tab) => {
+                self.reconnect_plugins(cx);
                 let plugin = self.config.plugins[id].clone();
                 let key = format!("plugin/{id}/{tab}");
                 if !self.launching.insert(key.clone()) {
@@ -411,7 +419,7 @@ impl Render for LauncheR {
                     let label = if self.hidden_view() {
                         "Hidden"
                     } else if self.query.trim().is_empty() {
-                        if i == 3 { "Recent" } else { "Frequent" }
+                        ""
                     } else {
                         "App"
                     };
@@ -430,15 +438,12 @@ impl Render for LauncheR {
                     (
                         p.manifest.tabs[tab].label.clone(),
                         p.exe.clone(),
-                        if self.query.trim_start().starts_with('@') {
-                            format!("🧩  {}", p.manifest.name)
-                        } else {
-                            p.manifest.name.clone()
-                        },
+                        p.manifest.name.clone(),
                     )
                 }
             };
-            if !self.icons.contains_key(&target) {
+            let plugin_command = matches!(hit, Hit::Tab(..)) && self.query.trim_start().starts_with('@');
+            if !plugin_command && !self.icons.contains_key(&target) {
                 self.icons.insert(target.clone(), None);
                 let path = target.clone();
                 let target = target.clone();
@@ -452,10 +457,12 @@ impl Render for LauncheR {
                 })
                 .detach();
             }
-            let icon = if let Some(Some(image)) = self.icons.get(&target) {
+            let icon = if plugin_command {
+                img(self.plugin_icon.clone()).size(px(18.)).into_any_element()
+            } else if let Some(Some(image)) = self.icons.get(&target) {
                 img(image.clone()).size(px(18.)).into_any_element()
             } else if matches!(hit, Hit::Tab(..)) {
-                div().size(px(18.)).child("🧩").into_any_element()
+                img(self.plugin_icon.clone()).size(px(18.)).into_any_element()
             } else {
                 div()
                     .size(px(18.))
@@ -642,7 +649,14 @@ fn main() {
             };
             let hwnd = handle.update(cx, |this, _, _| this.hwnd).unwrap();
             let (tx, rx) = async_channel::unbounded();
+            native::set_events(tx.clone());
             if smoke {
+                let events = rx.clone();
+                cx.spawn(async move |cx| {
+                    if let Ok(Event::Updates) = events.recv().await {
+                        let _ = handle.update(cx, |this, w, cx| this.open_updates(w,cx));
+                    }
+                }).detach();
                 handle
                     .update(cx, |this, w, cx| {
                         this.entries = search::shortcuts();
@@ -657,6 +671,10 @@ fn main() {
                             this.show(w, cx);
                             if this.hits.is_empty() && !this.entries.is_empty(){this.hits.push(Hit::App(0));}
                             this.edit_app(0, w, cx);
+                        }else if preview.as_deref() == Some("--updates") {
+                            this.open_updates(w,cx);
+                        }else if preview.as_deref() == Some("--update-notice") {
+                            this.show_update_notice(semver::Version::new(0, 3, 0),cx);
                         }else if matches!(preview.as_deref(),Some("--themes"|"--plugins"|"--search")) {
                             this.open_options(w, cx);
                             this.options.as_mut().unwrap().tab = match preview.as_deref(){Some("--search")=>options::Tab::Search,Some("--plugins")=>options::Tab::Plugins,_=>options::Tab::Theme};
@@ -704,7 +722,7 @@ fn main() {
                 cx.update(|cx| cx.quit());
                 return;
             }
-            if !native::install(hwnd, tx.clone()) {
+            if !native::install(hwnd) {
                 native::error();
                 cx.update(|cx| cx.quit());
                 return;
@@ -721,7 +739,11 @@ fn main() {
                     let _ = quit.try_send(Event::Quit);
                 });
             }
-            let _=handle.update(cx,|this,_,cx|this.schedule_catalog(cx));
+            let _=handle.update(cx,|this,_,cx|{
+                this.reconnect_plugins(cx);
+                this.schedule_catalog(cx);
+                this.schedule_updates(cx);
+            });
             index(tx.clone());
             while let Ok(event) = rx.recv().await {
                 if matches!(event, Event::Quit | Event::Failed) {
@@ -742,6 +764,7 @@ fn main() {
                         Event::Toggle if native::visible(hwnd) => native::hide(hwnd),
                         Event::Toggle => this.show(window, cx),
                         Event::Options => this.open_options(window, cx),
+                        Event::Updates => this.open_updates(window, cx),
                         Event::Recorded(key) if native::visible(hwnd) => {
                             if let Some(editor) = &mut this.app {
                                 editor.update(key);
@@ -756,11 +779,6 @@ fn main() {
                             this.apply_prefs();
                             this.loading = !done;
                             this.refresh(cx)
-                        }
-                        Event::Refresh if !this.loading => {
-                            this.loading = true;
-                            cx.notify();
-                            index(tx.clone())
                         }
                         _ => {}
                     })

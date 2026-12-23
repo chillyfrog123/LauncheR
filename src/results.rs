@@ -85,12 +85,15 @@ impl Source {
 pub struct Config {
     pub order: Vec<Source>,
     pub plugins: Vec<Plugin>,
+    #[serde(default)]
+    pub updates: crate::updates::Preferences,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             order: Source::ALL.to_vec(),
             plugins: vec![],
+            updates: Default::default(),
         }
     }
 }

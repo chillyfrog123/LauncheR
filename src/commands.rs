@@ -47,10 +47,16 @@ pub fn matching(query: &str, current: Mode) -> Vec<&'static Entry> {
     let term = q.strip_prefix('@').unwrap_or(&q);
     let mut hits: Vec<_> = COMMANDS
         .iter()
-        .filter(|e| e.action != Command::SetMode(current) && e.name[1..].contains(term))
+        .filter(|e| e.action != Command::SetMode(current) && command_matches(e, term, false))
         .collect();
-    hits.sort_by_key(|e| !e.name[1..].starts_with(term));
+    hits.sort_by_key(|e| !command_matches(e, term, true));
     hits
+}
+fn command_matches(entry: &Entry, term: &str, prefix: bool) -> bool {
+    let matches = |name: &str| if prefix { name.starts_with(term) } else { name.contains(term) };
+    matches(&entry.name[1..])
+        || (entry.action == Command::Options
+            && ["settings", "preferences", "config"].into_iter().any(matches))
 }
 impl Command {
     pub fn name(self) -> &'static str {
@@ -71,6 +77,14 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn options_aliases() {
+        for query in ["settings", "@settings", "setting", "@preferences", "config"] {
+            let hits = matching(query, Mode::Dark);
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0].action, Command::Options);
+        }
+    }
     #[test]
     fn launcher_actions() {
         for theme in [Mode::Light, Mode::Dark] {

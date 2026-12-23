@@ -1,7 +1,7 @@
 1 ICON "icons/LauncheR.ico"
 1 VERSIONINFO
-FILEVERSION 0,2,1,0
-PRODUCTVERSION 0,2,1,0
+FILEVERSION 0,2,2,0
+PRODUCTVERSION 0,2,2,0
 FILETYPE 1
 BEGIN
  BLOCK "StringFileInfo"
@@ -12,8 +12,8 @@ BEGIN
    VALUE "ProductName", "LauncheR"
    VALUE "InternalName", "LauncheR"
    VALUE "OriginalFilename", "LauncheR.exe"
-   VALUE "FileVersion", "0.2.1"
-   VALUE "ProductVersion", "0.2.1"
+   VALUE "FileVersion", "0.2.2"
+   VALUE "ProductVersion", "0.2.2"
   END
  END
  BLOCK "VarFileInfo"

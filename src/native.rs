@@ -54,9 +54,6 @@ pub fn active() -> Shortcut {
 pub fn quit() {
     send(Event::Quit)
 }
-pub fn refresh() {
-    send(Event::Refresh)
-}
 pub fn change(hwnd: HWND, next: Shortcut, save: bool) -> Result<(), &'static str> {
     if !next.valid() {
         return Err("Use Ctrl, Alt or Win with a letter, digit or Space.");
@@ -333,9 +330,11 @@ unsafe extern "system" fn subclass(
     }
 }
 
-pub fn install(hwnd: HWND, tx: async_channel::Sender<Event>) -> bool {
-    hide(hwnd);
+pub fn set_events(tx: async_channel::Sender<Event>) {
     let _ = EVENTS.set(tx);
+}
+pub fn install(hwnd: HWND) -> bool {
+    hide(hwnd);
     unsafe {
         let _ = RESTART.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         SetWindowTextW(hwnd, w!("LauncheR"));
@@ -401,11 +400,45 @@ pub const PAD: i32 = 8;
 const TOP: i32 = 1 + HEADER + PAD;
 const BOTTOM: i32 = 1 + FOOTER + PAD;
 pub const HEIGHT: i32 = TOP + BOTTOM + ROW * crate::search::LIMIT as i32;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Panel {
     Search(usize),
     Shutdown,
     Options,
+}
+
+// The first native frame can restore the old maximum-height rectangle.
+// Keep the latest logical panel request, not the opening row count, so
+// typing or switching panels before that frame cannot be undone.
+#[derive(Clone, Copy, Default)]
+struct Opening {
+    generation: u64,
+    panel: Option<Panel>,
+    radius: i32,
+}
+impl Opening {
+    fn begin(&mut self, panel: Panel, radius: i32) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.panel = Some(panel);
+        self.radius = radius;
+        self.generation
+    }
+    fn search_rows(&mut self, rows: usize, radius: i32) {
+        if matches!(self.panel, Some(Panel::Search(_))) {
+            self.panel = Some(Panel::Search(rows));
+            self.radius = radius;
+        }
+    }
+    fn current(self, generation: u64) -> Option<(Panel, i32)> {
+        if self.generation == generation {
+            self.panel.map(|panel| (panel, self.radius))
+        } else {
+            None
+        }
+    }
+}
+thread_local! {
+    static OPENING: Cell<Opening> = Cell::new(Opening::default());
 }
 
 pub fn search_height(rows: usize) -> i32 {
@@ -466,6 +499,11 @@ unsafe fn clip_panel(hwnd: HWND, w: i32, h: i32, dpi: u32, radius: i32) {
     }
 }
 pub fn update_corners(hwnd: HWND, radius: i32) {
+    OPENING.with(|state| {
+        let mut opening = state.get();
+        opening.radius = radius;
+        state.set(opening);
+    });
     unsafe {
         let mut r = RECT::default();
         if GetClientRect(hwnd, &mut r) != 0 {
@@ -480,6 +518,11 @@ pub fn update_corners(hwnd: HWND, radius: i32) {
     }
 }
 pub fn resize_results(hwnd: HWND, rows: usize, radius: i32) {
+    OPENING.with(|state| {
+        let mut opening = state.get();
+        opening.search_rows(rows, radius);
+        state.set(opening);
+    });
     unsafe {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -492,7 +535,7 @@ pub fn resize_results(hwnd: HWND, rows: usize, radius: i32) {
         let (_, _, w, h) = centered_panel(info.rcMonitor, dpi, Panel::Search(rows));
         let mut r = RECT::default();
         if GetWindowRect(hwnd, &mut r) != 0 && (r.right - r.left, r.bottom - r.top) != (w, h) {
-            SetWindowPos(
+            if SetWindowPos(
                 hwnd,
                 null_mut(),
                 0,
@@ -500,10 +543,62 @@ pub fn resize_results(hwnd: HWND, rows: usize, radius: i32) {
                 w,
                 h,
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            clip_panel(hwnd, w, h, dpi, radius);
+            ) != 0 {
+                clip_panel(hwnd, w, h, dpi, radius);
+            }
         }
     }
+}
+
+fn notice_rect(work: RECT, dpi: u32) -> (i32, i32, i32, i32) {
+    let scale = |v: i32| (v * dpi as i32 + 48) / 96;
+    let gap = scale(16);
+    let w = scale(362).min((work.right - work.left - gap * 2).max(1));
+    let h = scale(88);
+    (work.right - gap - w, work.bottom - gap - h, w, h)
+}
+
+// GPUI normally activates popups on mouse down. Keep a settings draft focused
+// until the notification's click handler decides whether to open Updates.
+unsafe extern "system" fn notice_proc(
+    hwnd: HWND, msg: u32, w: usize, l: isize, _: usize, _: usize,
+) -> isize {
+    if msg == WM_MOUSEACTIVATE {
+        return MA_NOACTIVATE as isize;
+    }
+    unsafe { DefSubclassProc(hwnd, msg, w, l) }
+}
+
+pub fn show_notice(hwnd: HWND, radius: i32) -> bool {
+    unsafe {
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor);
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 { return false; }
+        let (mut dpi, mut dy) = (96, 96);
+        if windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(monitor, 0, &mut dpi, &mut dy) < 0 {
+            dpi = 96;
+        }
+        let (x, y, w, h) = notice_rect(info.rcWork, dpi);
+        SetWindowSubclass(hwnd, Some(notice_proc), 1, 0);
+        SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP as i32);
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ((style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as i32);
+        if SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED) == 0 {
+            return false;
+        }
+        clip_panel(hwnd, w, h, dpi, radius);
+        true
+    }
+}
+
+fn first_frame_needs_resize(actual: (i32, i32), expected: (i32, i32)) -> bool {
+    actual != expected
 }
 
 pub fn show_panel(hwnd: HWND, window: &mut gpui::Window, panel: Panel, radius: i32) {
@@ -524,7 +619,14 @@ pub fn show_panel(hwnd: HWND, window: &mut gpui::Window, panel: Panel, radius: i
         if windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(monitor, 0, &mut dpi, &mut dy) < 0 {
             dpi = 96
         }
-        let (x, y, w, h) = centered_panel(info.rcMonitor, dpi, panel);
+        let monitor_rect = info.rcMonitor;
+        let generation = OPENING.with(|state| {
+            let mut opening = state.get();
+            let generation = opening.begin(panel, radius);
+            state.set(opening);
+            generation
+        });
+        let (x, y, w, h) = centered_panel(monitor_rect, dpi, panel);
         SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP as i32);
         SetWindowPos(
             hwnd,
@@ -545,15 +647,18 @@ pub fn show_panel(hwnd: HWND, window: &mut gpui::Window, panel: Panel, radius: i
         // First activation and cross-monitor DPI changes can restore a different
         // rectangle. Reuse the opening coordinates even if the pointer has moved.
         window.on_next_frame(move |_, _| {
+            let Some((panel, radius)) = OPENING.with(|state| state.get().current(generation)) else {
+                return;
+            };
             let mut r = RECT::default();
             if visible(hwnd) && GetWindowRect(hwnd, &mut r) != 0 {
-                // Search can already have grown with the user's first keystroke.
-                let fixed = !matches!(panel, Panel::Search(_));
-                let resized = fixed && (r.right - r.left, r.bottom - r.top) != (w, h);
+                let (x, y, w, h) = centered_panel(monitor_rect, dpi, panel);
+                let resized = first_frame_needs_resize((r.right - r.left, r.bottom - r.top), (w, h));
                 if resized || (r.left, r.top) != (x, y) {
                     let flags = SWP_NOACTIVATE | if resized { 0 } else { SWP_NOSIZE };
-                    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
-                    if resized { clip_panel(hwnd, w, h, dpi, radius); }
+                    if SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags) != 0 && resized {
+                        clip_panel(hwnd, w, h, dpi, radius);
+                    }
                 }
             }
         });
@@ -561,6 +666,33 @@ pub fn show_panel(hwnd: HWND, window: &mut gpui::Window, panel: Panel, radius: i
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_frame_corrects_stale_full_search_height() {
+        let expected = (WIDTH, search_height(4));
+        assert!(first_frame_needs_resize((WIDTH, HEIGHT), expected));
+        assert!(!first_frame_needs_resize(expected, expected));
+    }
+    #[test]
+    fn first_frame_uses_latest_search_rows_and_ignores_old_openings() {
+        let mut opening = Opening::default();
+        let initial = opening.begin(Panel::Search(4), 12);
+        opening.search_rows(10, 12);
+        let (panel, _) = opening.current(initial).unwrap();
+        assert_eq!(panel, Panel::Search(10));
+        assert!(!first_frame_needs_resize((WIDTH, HEIGHT), (WIDTH, search_height(10))));
+        opening.search_rows(2, 8);
+        assert_eq!(opening.current(initial), Some((Panel::Search(2), 8)));
+        let next = opening.begin(Panel::Options, 8);
+        opening.search_rows(7, 0);
+        assert_eq!(opening.current(initial), None);
+        assert_eq!(opening.current(next), Some((Panel::Options, 8)));
+    }
+
+    #[test]
+    fn notice_stays_inside_scaled_work_area() {
+        let work = RECT {left: -1920, top: -200, right: 0, bottom: 820};
+        assert_eq!(notice_rect(work, 144), (-567, 664, 543, 132));
+    }
     use super::*;
     #[test]
     fn cursor_monitor_coordinates() {

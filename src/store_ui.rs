@@ -4,6 +4,40 @@ use std::time::{Duration, Instant};
 use store::{Catalog, Item};
 
 impl LauncheR {
+    pub(super) fn reconnect_plugins(&mut self, cx: &mut Context<Self>) {
+        if !self.config.plugins.iter().any(|p| p.needs_discovery()) {
+            return;
+        }
+        let windows = windows::list();
+        let mut next = self.config.clone();
+        let mut changed = false;
+        for p in &mut next.plugins {
+            changed |= p.rediscover(&windows);
+        }
+        if changed && next.save().is_ok() {
+            let previous = std::mem::replace(&mut self.config, next);
+            // Only refresh a draft that still references the previous saved path.
+            if let Some(e) = self.options.as_mut() {
+                for draft in &mut e.config.plugins {
+                    if let (Some(old), Some(p)) =
+                        (
+                            previous.plugins.iter().find(|p| {
+                                p.manifest.name.eq_ignore_ascii_case(&draft.manifest.name)
+                            }),
+                            self.config.plugins.iter().find(|p| {
+                                p.manifest.name.eq_ignore_ascii_case(&draft.manifest.name)
+                            }),
+                        )
+                    {
+                        if draft.min_app == p.min_app && draft.exe.eq_ignore_ascii_case(&old.exe) {
+                            draft.exe = p.exe.clone();
+                        }
+                    }
+                }
+            }
+            cx.notify();
+        }
+    }
     pub(super) fn check_catalog(
         &mut self,
         file: Option<PathBuf>,
@@ -158,8 +192,9 @@ impl LauncheR {
             let version = p.version.as_deref().unwrap_or("local");
             let mut line = row()
                 .when(i == e.row, |d| d.bg(theme.selection()))
+                .child(img(self.plugin_icon.clone()).size(px(22.)))
                 .child(title(
-                    format!("🧩  {}   ·   {}", p.manifest.name, version),
+                    format!("{}   ·   {}", p.manifest.name, version),
                     p.exe.clone(),
                 ));
             if let Some(item) = item {
@@ -168,14 +203,20 @@ impl LauncheR {
                 if !item.launcher_ok() {
                     line = line.child(div().text_xs().child("Update LauncheR"))
                 } else if item.newer(p) || !item.accepts(&path) {
-                    if item.accepts(&path) {
+                    if let Some(path) = item.detect(&self.windows, Some(p)) {
                         line = line.child(button("update", i, "Update").on_click(cx.listener(
                             move |this, _, _, cx| this.install_item(item.clone(), path.clone(), cx),
                         )));
                     } else {
-                        line = line.child(button("locate", i, "Locate app").on_click(cx.listener(
-                            move |this, _, w, cx| this.pick_plugin(Some(item.clone()), w, cx),
-                        )));
+                        let url = item.app_url();
+                        line = line
+                            .child(button("locate", i, "Locate app").on_click(cx.listener(
+                                move |this, _, w, cx| this.pick_plugin(Some(item.clone()), w, cx),
+                            )))
+                            .child(
+                                button("get-app", i, "Download app")
+                                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                            );
                     }
                 }
             }
@@ -221,10 +262,9 @@ impl LauncheR {
             } else {
                 item.description.clone()
             };
-            let mut line = row().child(title(
-                format!("{}  {}   ·   {}", item.icon, item.name, item.version),
-                detail,
-            ));
+            let mut line = row()
+                .child(img(self.plugin_icon.clone()).size(px(22.)))
+                .child(title(format!("{}   ·   {}", item.name, item.version), detail));
             if !item.launcher_ok() {
                 line = line.child(
                     div()

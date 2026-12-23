@@ -126,17 +126,81 @@ impl Plugin {
         results.sort_unstable();
         results.into_iter().map(|(_, i)| i).collect()
     }
-    pub fn open(&self, index: usize) -> bool {
-        if let Some(min) = &self.min_app {
-            let Ok(min) = semver::Version::parse(min) else {
-                return false;
-            };
-            if !crate::store::version(Path::new(&self.exe)).is_some_and(|v| v >= min) {
-                return false;
-            }
+    // Manual imports get auto-reconnection only for the exact built-in TaskE
+    // manifest. A similarly named or altered third-party manifest is not TaskE.
+    fn known_taske(&self) -> bool {
+        serde_json::from_str::<Manifest>(include_str!("../catalog/TaskE.json"))
+            .is_ok_and(|known| self.manifest == known)
+    }
+    pub fn needs_discovery(&self) -> bool {
+        self.min_app.is_some() || self.known_taske()
+    }
+    fn minimum(&self) -> Option<semver::Version> {
+        let declared = match &self.min_app {
+            Some(s) => Some(semver::Version::parse(s).ok()?),
+            None => None,
+        };
+        let taske_min = self.known_taske().then(|| semver::Version::new(0, 6, 3));
+        declared.into_iter().chain(taske_min).max()
+    }
+    fn running_event_only(&self, running_candidate: bool) -> bool {
+        self.enabled && self.known_taske() && running_candidate
+    }
+    // A missing/stale path can be repaired without changing the manifest,
+    // plugin version or enabled state.
+    pub fn rediscover(&mut self, windows: &[crate::windows::OpenWindow]) -> bool {
+        let Some(min) = self.minimum() else {
+            return false;
+        };
+        let found = crate::store::detect_app(
+            &self.manifest.name,
+            &min,
+            windows,
+            Some(Path::new(&self.exe)),
+        );
+        self.reconnect_path(found.as_deref())
+    }
+    fn reconnect_path(&mut self, found: Option<&Path>) -> bool {
+        let Some(path) = found else {
+            return false;
+        };
+        let path = path.to_string_lossy();
+        if self.exe.eq_ignore_ascii_case(&path) {
+            return false;
         }
+        self.exe = path.into_owned();
+        true
+    }
+    pub fn open(&self, index: usize) -> bool {
         if !self.enabled || !self.valid() {
             return false;
+        }
+        let mut actual = self.clone();
+        let mut can_launch = true;
+        if self.needs_discovery() {
+            let Some(min) = self.minimum() else {
+                return false;
+            };
+            if !crate::store::compatible_exe(&self.manifest.name, &min, Path::new(&self.exe)) {
+                let windows = crate::windows::list();
+                actual.rediscover(&windows);
+                can_launch = crate::store::compatible_exe(
+                    &actual.manifest.name,
+                    &min,
+                    Path::new(&actual.exe),
+                );
+                if !can_launch {
+                    // A legacy portable copy may already support the activation
+                    // protocol but lack PE version metadata. Never cache or launch it.
+                    let running = windows.iter().any(|w| {
+                        w.name.eq_ignore_ascii_case("TaskE")
+                            && crate::store::local_candidate("TaskE", Path::new(&w.exe))
+                    });
+                    if !self.running_event_only(running) {
+                        return false;
+                    }
+                }
+            }
         }
         let Some(tab) = self.manifest.tabs.get(index) else {
             return false;
@@ -157,7 +221,10 @@ impl Plugin {
         if send() {
             return true;
         }
-        let Ok(mut child) = Command::new(&self.exe).spawn() else {
+        if !can_launch {
+            return false;
+        }
+        let Ok(mut child) = Command::new(&actual.exe).spawn() else {
             return false;
         };
         unsafe {
@@ -212,6 +279,46 @@ mod tests {
             CloseHandle(settings);
             CloseHandle(monitor);
         }
+    }
+    #[test]
+    fn reconnect_keeps_plugin_settings() {
+        let mut p = Plugin {
+            manifest: serde_json::from_str(include_str!("../catalog/TaskE.json")).unwrap(),
+            exe: r"C:\Old\TaskE.exe".into(),
+            enabled: false,
+            version: Some("1.0.0".into()),
+            min_app: Some("0.6.3".into()),
+        };
+        let old = p.clone();
+        assert!(!p.reconnect_path(None));
+        assert_eq!(p, old);
+        assert!(p.reconnect_path(Some(Path::new(r"C:\Installed\TaskE.exe"))));
+        assert!(!p.enabled);
+        assert_eq!(p.manifest, old.manifest);
+        assert_eq!(p.version, old.version);
+        assert_eq!(p.min_app, old.min_app);
+        assert!(!p.reconnect_path(Some(Path::new(r"c:\installed\taske.exe"))));
+    }
+    #[test]
+    fn manual_taske_requires_compatible_version_and_legacy_event_is_narrow() {
+        let mut p = Plugin {
+            manifest: serde_json::from_str(include_str!("../catalog/TaskE.json")).unwrap(),
+            exe: r"C:\TaskE.exe".into(),
+            enabled: true,
+            version: None,
+            min_app: None,
+        };
+        assert!(p.needs_discovery());
+        assert_eq!(p.minimum(), Some(semver::Version::new(0, 6, 3)));
+        assert!(p.running_event_only(true));
+        assert!(!p.running_event_only(false));
+        p.enabled = false;
+        assert!(!p.running_event_only(true));
+        p.enabled = true;
+        p.manifest.tabs[0].id = "spoof".into();
+        assert!(!p.needs_discovery());
+        assert!(!p.running_event_only(true));
+        assert_eq!(p.minimum(), None);
     }
     #[test]
     fn all_tabs_and_disabled() {

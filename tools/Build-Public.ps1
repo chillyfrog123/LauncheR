@@ -1,6 +1,6 @@
 # Build and test a standalone release without embedding the builder's profile path.
 [CmdletBinding()]
-param([switch]$Offline)
+param([switch]$Offline, [string]$OutputDir = 'dist/public')
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
@@ -27,7 +27,7 @@ try {
     node catalog/verify.mjs
     if ($LASTEXITCODE) { throw 'Plugin catalog verification failed.' }
     $version = $exe.VersionInfo.FileVersion
-    $out = New-Item -ItemType Directory -Force 'dist/public'
+    $out = New-Item -ItemType Directory -Force $OutputDir
     $archive = Join-Path $out "LauncheR-$version-win-x64.zip"
     Compress-Archive -LiteralPath @($exe.FullName,'GPUI-LICENSE','packaging/setup.ps1','packaging/Install.cmd','packaging/Uninstall.cmd','docs/usage.md') -DestinationPath $archive -Force
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash

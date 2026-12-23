@@ -10,12 +10,14 @@ pub(super) enum Tab {
     Theme,
     Search,
     Plugins,
+    Updates,
 }
-const TABS: [(&str, Tab); 4] = [
+const TABS: [(&str, Tab); 5] = [
     ("General", Tab::General),
     ("Theme", Tab::Theme),
     ("Search", Tab::Search),
     ("Plugins", Tab::Plugins),
+    ("Updates", Tab::Updates),
 ];
 
 #[derive(Default)]
@@ -30,6 +32,17 @@ pub(super) struct Editor {
     preview: Option<String>,
 }
 impl Editor {
+    pub(super) fn dirty(&self, theme: Theme, config: &Config) -> bool {
+        self.draft != native::active() || self.theme != theme || &self.config != config
+    }
+
+    pub(super) fn toggle_update(&mut self, row: usize) {
+        if row != 0 { return; }
+        self.remember();
+        self.row = 0;
+        self.config.updates.automatic = !self.config.updates.automatic;
+    }
+
     pub(super) fn remember(&mut self) {
         self.undo
             .push((self.draft, self.theme, self.config.clone()));
@@ -67,7 +80,7 @@ impl Editor {
     }
     fn step(&mut self, forward: bool) {
         if self.tab == Tab::General {
-            self.row = (self.row + if forward { 1 } else { 2 }) % 3;
+            self.row = 1 - self.row;
             return;
         }
         self.remember();
@@ -101,6 +114,22 @@ impl Editor {
     }
 }
 impl LauncheR {
+    pub(super) fn open_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.options.is_none() || !native::visible(self.hwnd) {
+            self.open_options(window, cx);
+        } else {
+            native::stop_recording();
+            window.focus(&self.options_focus, cx);
+            window.activate_window();
+        }
+        let editor = self.options.as_mut().unwrap();
+        editor.tab = Tab::Updates;
+        editor.row = 0;
+        editor.preview = None;
+        editor.message = None;
+        cx.notify();
+    }
+
     pub(super) fn open_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shutdown = None;
         self.panel_id += 1;
@@ -228,7 +257,7 @@ impl LauncheR {
             if editor.theme != original {
                 let _ = original.save();
             }
-            editor.message = Some("Could not save search settings.");
+            editor.message = Some("Could not save settings.");
             cx.notify();
             return;
         }
@@ -243,10 +272,12 @@ impl LauncheR {
             cx.notify();
             return;
         }
+        let enable = !self.config.updates.automatic && editor.config.updates.automatic;
         self.config = editor.config.clone();
         cx.set_global(editor.theme);
         self.startup_warning = None;
         self.close_options();
+        if enable { self.check_updates(cx); }
         // Invalidate tab indices when a plugin has been removed or replaced.
         self.refresh(cx);
     }
@@ -304,23 +335,6 @@ impl LauncheR {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Options"),
                             ),
-                    )
-                    .child(
-                        chip(
-                            "refresh",
-                            if self.loading {
-                                "Refreshing…"
-                            } else {
-                                "Refresh apps"
-                            },
-                        )
-                        .when(editor.tab==Tab::General && editor.row==1,|d|d.bg(theme.selection()))
-                        .text_color(muted)
-                        .on_click(cx.listener(|this, _, _, _| {
-                            if !this.loading {
-                                native::refresh()
-                            }
-                        })),
                     ),
             )
             .child(
@@ -331,6 +345,9 @@ impl LauncheR {
                     .border_color(theme.line())
                     .children(TABS.map(|(name, tab)| {
                         chip(name, name)
+                            .when(tab == Tab::Updates && self.updates.release.is_some(), |d| {
+                                d.child(div().ml_2().rounded_full().size(px(6.)).bg(accent))
+                            })
                             .text_color(if tab == editor.tab {
                                 accent
                             } else {
@@ -371,6 +388,7 @@ impl LauncheR {
                 })))
             })
             .when(editor.tab==Tab::Plugins,|panel|panel.child(self.store_view(cx)))
+            .when(editor.tab==Tab::Updates,|panel|panel.child(self.updates_view(cx)))
             .when(editor.tab==Tab::Theme, |panel| {
                 panel
                     .child(div().flex().gap_3().children(
@@ -538,12 +556,15 @@ impl LauncheR {
                     .child(
                         chip(
                             "reset",
-                            match editor.tab{Tab::Theme=>"Reset to Prism",Tab::General=>"Reset to Win",Tab::Search=>"Reset order",Tab::Plugins=>"Open file…"},
+                            match editor.tab{Tab::Theme=>"Reset to Prism",Tab::General=>"Reset to Win",Tab::Search=>"Reset order",Tab::Plugins=>"Open file…",Tab::Updates=>"Release notes ↗"},
                         )
-                        .when(editor.tab==Tab::General && editor.row==2,|d|d.bg(theme.selection()))
+                        .when(editor.tab==Tab::General && editor.row==1,|d|d.bg(theme.selection()))
                         .text_color(muted)
                         .on_click(cx.listener(|this, _, w, cx| {
                             native::stop_recording();
+                            if this.options.as_ref().is_some_and(|e|e.tab==Tab::Updates){
+                                return cx.open_url("https://github.com/chillyfrog123/LauncheR/releases/latest");
+                            }
                             if this.options.as_ref().is_some_and(|e|e.tab==Tab::Plugins){return this.pick_plugin(None,w,cx)}
                             if let Some(e) = this.options.as_mut() {
                                 e.remember();if e.tab==Tab::Search{e.config.order=Source::ALL.to_vec();}
@@ -591,14 +612,16 @@ impl LauncheR {
                     "escape" => this.close_options(),
                     "enter" if !event.is_held => this.save_options(cx),
                     "tab" if !event.is_held => {
+                        native::stop_recording();
+                        e.preview = None;
                         let idx = TABS.iter().position(|(_, t)| *t == e.tab).unwrap();
                         e.tab = TABS[(idx
                             + if event.keystroke.modifiers.shift {
-                                3
+                                TABS.len() - 1
                             } else {
                                 1
                             })
-                            % 4]
+                            % TABS.len()]
                         .1;
                         e.message = None;
                         e.row = 0;
@@ -608,6 +631,16 @@ impl LauncheR {
                         }
                     }
                     "z" if event.keystroke.modifiers.control => e.undo(),
+                    "up" | "down" if e.tab == Tab::Updates => {
+                        let n = 2 + usize::from(this.updates.release.is_some());
+                        e.row = (e.row + if key == "up" { n - 1 } else { 1 }) % n;
+                    }
+                    "space" if e.tab == Tab::Updates && !event.is_held => match e.row {
+                        0 => e.toggle_update(0),
+                        1 => this.check_updates(cx),
+                        _ => this.install_update(cx),
+                    },
+                    _ if e.tab == Tab::Updates => return,
                     "up" | "down" if matches!(e.tab, Tab::Search | Tab::Plugins) => {
                         let n = if e.tab == Tab::Search {
                             Source::ALL.len()
@@ -635,11 +668,6 @@ impl LauncheR {
                             e.preview = Some("Press your shortcut…".into());
                             native::record(this.hwnd);
                         }
-                        (_, 1) => {
-                            if !this.loading {
-                                native::refresh()
-                            }
-                        }
                         _ => {
                             e.remember();
                             e.draft = Shortcut::default();
@@ -663,6 +691,16 @@ impl LauncheR {
 #[cfg(test)]
 mod tests {
     use super::{Editor, Mode, Skin};
+    #[test]
+    fn undo_automatic_update_preference() {
+        let mut editor = Editor::default();
+        editor.toggle_update(0);
+        assert!(!editor.config.updates.automatic);
+        editor.toggle_update(1);
+        assert!(!editor.config.updates.automatic);
+        editor.undo();
+        assert_eq!(editor.config.updates, Default::default());
+    }
     #[test]
     fn reorder_and_undo() {
         use super::Source;

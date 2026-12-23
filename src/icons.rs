@@ -13,6 +13,9 @@ pub fn brand_icon() -> Arc<RenderImage> {
 pub fn command() -> Arc<RenderImage> {
     png(include_bytes!("../icons/command-1.png"))
 }
+pub fn plugin() -> Arc<RenderImage> {
+    png(include_bytes!("../icons/plugin.png"))
+}
 fn png(bytes: &[u8]) -> Arc<RenderImage> {
     let mut image = image::load_from_memory(bytes).unwrap().to_rgba8();
     for p in image.pixels_mut() {
