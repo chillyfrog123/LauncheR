@@ -24,6 +24,19 @@ fn png(bytes: &[u8]) -> Arc<RenderImage> {
 pub fn load(target: &str) -> Option<Arc<RenderImage>> {
     let path: Vec<_> = target.encode_utf16().chain([0]).collect();
     unsafe {
+        // Executables can expose their icon directly even when Shell PIDLs
+        // or the shell icon cache are unavailable.
+        if target.to_ascii_lowercase().ends_with(".exe") {
+            let mut icon = null_mut();
+            ExtractIconExW(path.as_ptr(), 0, &mut icon, null_mut(), 1);
+            if !icon.is_null() {
+                let pixels = draw(icon);
+                DestroyIcon(icon);
+                if let Some(frame) = pixels {
+                    return Some(Arc::new(RenderImage::new([image::Frame::new(frame)])));
+                }
+            }
+        }
         let initialized = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32) >= 0;
         let mut info = SHFILEINFOW::default();
         let pidl = ILCreateFromPathW(path.as_ptr());

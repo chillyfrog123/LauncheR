@@ -146,8 +146,8 @@ impl LauncheR {
         chords::install(self.hwnd as usize, &self.entries);
     }
     pub fn edit_app(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(&Hit::App(id)) = self.hits.get(i) else { return };
         self.panel_id += 1;
-        let Some(&id) = self.hits.get(i) else { return };
         let entry = &self.entries[id];
         let draft = entry.prefs.clone();
         let fields = std::array::from_fn(|i| {

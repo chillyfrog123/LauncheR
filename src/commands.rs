@@ -5,6 +5,7 @@ pub enum Command {
     SetMode(Mode),
     Hidden,
     Options,
+    Shutdown,
     Quit,
 }
 pub struct Entry {
@@ -29,6 +30,10 @@ const COMMANDS: &[Entry] = &[
         action: Command::Options,
     },
     Entry {
+        name: "@shutdown",
+        action: Command::Shutdown,
+    },
+    Entry {
         name: "@quit",
         action: Command::Quit,
     },
@@ -48,13 +53,17 @@ pub fn matching(query: &str, current: Mode) -> Vec<&'static Entry> {
     hits
 }
 impl Command {
+    pub fn name(self) -> &'static str {
+        &COMMANDS.iter().find(|e| e.action == self).unwrap().name[1..]
+    }
     pub fn description(self) -> &'static str {
         match self {
             Self::SetMode(Mode::Dark) => "Dark mode",
             Self::SetMode(Mode::Light) => "Light mode",
             Self::Hidden => "Manage hidden apps",
             Self::Options => "Open options",
-            Self::Quit => "Exit LauncheR",
+            Self::Shutdown => "Shut down this PC...",
+            Self::Quit => "Quit LauncheR...",
         }
     }
 }
@@ -70,6 +79,7 @@ mod tests {
                 ("opt", Command::Options),
                 ("tio", Command::Options),
                 ("@OPT", Command::Options),
+                ("@shutdown", Command::Shutdown),
                 ("@quit", Command::Quit),
                 (" @Q ", Command::Quit),
             ] {
@@ -86,8 +96,14 @@ mod tests {
     #[test]
     fn only_offer_the_other_theme() {
         for (current, names) in [
-            (Mode::Light, vec!["@dark", "@hidden", "@options", "@quit"]),
-            (Mode::Dark, vec!["@light", "@hidden", "@options", "@quit"]),
+            (
+                Mode::Light,
+                vec!["@dark", "@hidden", "@options", "@shutdown", "@quit"],
+            ),
+            (
+                Mode::Dark,
+                vec!["@light", "@hidden", "@options", "@shutdown", "@quit"],
+            ),
         ] {
             let hits = matching("@", current);
             assert_eq!(hits.iter().map(|e| e.name).collect::<Vec<_>>(), names);

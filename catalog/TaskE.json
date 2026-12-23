@@ -1,0 +1,12 @@
+{
+  "name": "TaskE",
+  "tabs": [
+    {"id":"monitor", "label":"Resource tab", "aliases":["resources","resource monitor","performance","ram","cpu","gpu"]},
+    {"id":"processes", "label":"Processes tab", "aliases":["tasks","process list"]},
+    {"id":"services", "label":"Services tab", "aliases":["services"]},
+    {"id":"autostart", "label":"Autostart tab", "aliases":["startup","start up"]},
+    {"id":"power", "label":"Power tab", "aliases":["energy","battery"]},
+    {"id":"internet", "label":"Internet tab", "aliases":["network","traffic"]},
+    {"id":"settings", "label":"Settings tab", "aliases":["preferences","options"]}
+  ]
+}

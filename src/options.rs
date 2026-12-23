@@ -1,31 +1,72 @@
 use super::*;
 use recorder::Update;
+use results::{Config, Source};
 use shortcut::Shortcut;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    General,
+    Theme,
+    Search,
+    Plugins,
+}
+const TABS: [(&str, Tab); 4] = [
+    ("General", Tab::General),
+    ("Theme", Tab::Theme),
+    ("Search", Tab::Search),
+    ("Plugins", Tab::Plugins),
+];
 
 #[derive(Default)]
 pub(super) struct Editor {
-    row: usize,
-    undo: Vec<(Shortcut, Theme)>,
+    pub(super) row: usize,
+    undo: Vec<(Shortcut, Theme, Config)>,
     draft: Shortcut,
-    theme: Theme,
-    pub(super) theme_tab: bool,
-    message: Option<&'static str>,
+    pub(super) theme: Theme,
+    pub(super) tab: Tab,
+    pub(super) config: Config,
+    pub(super) message: Option<&'static str>,
     preview: Option<String>,
 }
 impl Editor {
-    fn remember(&mut self) {
-        self.undo.push((self.draft, self.theme));
+    pub(super) fn remember(&mut self) {
+        self.undo
+            .push((self.draft, self.theme, self.config.clone()));
         self.message = None;
     }
     fn undo(&mut self) {
-        if let Some((draft, theme)) = self.undo.pop() {
+        if let Some((draft, theme, config)) = self.undo.pop() {
             self.draft = draft;
             self.theme = theme;
+            self.config = config;
+            self.row = 0;
             self.message = None;
         }
     }
+    fn move_source(&mut self, index: usize, up: bool) {
+        let next = if up {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.config.order.len() - 1)
+        };
+        if next != index {
+            self.remember();
+            self.config.order.swap(index, next);
+        }
+        self.row = next;
+    }
+    pub(super) fn toggle(&mut self, index: usize) {
+        if index >= self.config.plugins.len() {
+            return;
+        }
+        self.remember();
+        let p = &mut self.config.plugins[index];
+        p.enabled = !p.enabled;
+        self.row = index;
+    }
     fn step(&mut self, forward: bool) {
-        if !self.theme_tab {
+        if self.tab == Tab::General {
             self.row = (self.row + if forward { 1 } else { 2 }) % 3;
             return;
         }
@@ -61,6 +102,7 @@ impl Editor {
 }
 impl LauncheR {
     pub(super) fn open_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shutdown = None;
         self.panel_id += 1;
         self.app = None;
         let draft = native::active();
@@ -69,7 +111,8 @@ impl LauncheR {
             undo: vec![],
             draft,
             theme: *cx.global::<Theme>(),
-            theme_tab: false,
+            tab: Tab::General,
+            config: self.config.clone(),
             message: self.startup_warning,
             preview: None,
         });
@@ -83,6 +126,82 @@ impl LauncheR {
         );
         cx.notify();
     }
+    pub(super) fn pick_plugin(
+        &mut self,
+        item: Option<store::Item>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picking || self.store.installing.is_some() {
+            return;
+        }
+        self.picking = true;
+        let panel_id = self.panel_id;
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                if item.is_some() {
+                    "Choose the installed app EXE"
+                } else {
+                    "Open catalog or plugin JSON"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let selected = picker.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.picking = false;
+                if this.panel_id != panel_id {
+                    return;
+                }
+                let Some(e) = this.options.as_mut() else {
+                    return;
+                };
+                match selected {
+                    Ok(Ok(Some(files))) => {
+                        if let Some(path) = files.first() {
+                            if let Some(item) = item {
+                                this.install_item(item, path.clone(), cx);
+                            } else if path
+                                .file_name()
+                                .is_some_and(|s| s.eq_ignore_ascii_case("catalog.json"))
+                            {
+                                e.message = None;
+                                this.check_catalog(Some(path.clone()), true, cx);
+                            } else {
+                                match plugins::Plugin::install(path) {
+                                    Ok(p) => {
+                                        e.remember();
+                                        e.config.plugins.retain(|other| {
+                                            !other
+                                                .manifest
+                                                .name
+                                                .eq_ignore_ascii_case(&p.manifest.name)
+                                        });
+                                        e.config.plugins.insert(0, p);
+                                        e.row = 0;
+                                        e.message = Some(
+                                            "Manual plugin. Verify the app path before saving.",
+                                        );
+                                    }
+                                    Err(msg) => e.message = Some(msg),
+                                }
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => e.message = Some("Could not open the file picker."),
+                }
+                window.activate_window();
+                window.focus(&this.options_focus, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     fn close_options(&mut self) {
         native::hide(self.hwnd);
         self.options = None;
@@ -91,7 +210,7 @@ impl LauncheR {
         let Some(editor) = self.options.as_mut() else {
             return;
         };
-        if editor.preview.is_some() {
+        if self.store.installing.is_some() || editor.preview.is_some() {
             return;
         }
         if self.prefs.reserved(editor.draft) {
@@ -105,17 +224,31 @@ impl LauncheR {
             cx.notify();
             return;
         }
+        if self.config != editor.config && editor.config.save().is_err() {
+            if editor.theme != original {
+                let _ = original.save();
+            }
+            editor.message = Some("Could not save search settings.");
+            cx.notify();
+            return;
+        }
         if let Err(message) = native::change(self.hwnd, editor.draft, true) {
             if editor.theme != original {
                 let _ = original.save();
+            }
+            if self.config != editor.config {
+                let _ = self.config.save();
             }
             editor.message = Some(message);
             cx.notify();
             return;
         }
+        self.config = editor.config.clone();
         cx.set_global(editor.theme);
         self.startup_warning = None;
         self.close_options();
+        // Invalidate tab indices when a plugin has been removed or replaced.
+        self.refresh(cx);
     }
     pub(super) fn options_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let editor = self.options.as_ref().unwrap();
@@ -181,7 +314,7 @@ impl LauncheR {
                                 "Refresh apps"
                             },
                         )
-                        .when(!editor.theme_tab && editor.row==1,|d|d.bg(theme.selection()))
+                        .when(editor.tab==Tab::General && editor.row==1,|d|d.bg(theme.selection()))
                         .text_color(muted)
                         .on_click(cx.listener(|this, _, _, _| {
                             if !this.loading {
@@ -196,27 +329,49 @@ impl LauncheR {
                     .gap_2()
                     .border_b_1()
                     .border_color(theme.line())
-                    .children([("General", false), ("Theme", true)].map(|(name, tab)| {
+                    .children(TABS.map(|(name, tab)| {
                         chip(name, name)
-                            .text_color(if tab == editor.theme_tab {
+                            .text_color(if tab == editor.tab {
                                 accent
                             } else {
                                 muted
                             })
-                            .when(tab == editor.theme_tab, |d| {
+                            .when(tab == editor.tab, |d| {
                                 d.border_b_2().border_color(accent)
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 native::stop_recording();
                                 if let Some(e) = this.options.as_mut() {
                                     e.preview = None;
-                                    e.theme_tab = tab;e.row=0;
+                                    e.tab=tab;e.row=0;e.message=None;
+                                    if tab==Tab::Plugins {this.windows=windows::list();this.check_catalog(None,false,cx);}
                                 }
                                 cx.notify()
                             }))
                     })),
             )
-            .when(editor.theme_tab, |panel| {
+            .when(editor.tab==Tab::Search,|panel|{
+                panel.child(div().text_xs().text_color(muted)
+                    .child(editor.message.unwrap_or("Results appear in this order. Use ↑ ↓ to select and ← → to move.")))
+                .child(div().flex().flex_col().children(editor.config.order.iter().enumerate().map(|(i,source)|{
+                    div().flex().items_center().h(px(32.)).px_2().rounded(px(6.)).text_sm()
+                        .when(i==editor.row,|d|d.bg(theme.selection()))
+                        .child(div().text_color(accent).w(px(25.)).child((i+1).to_string()))
+                        .child(div().flex_1().child(source.label()))
+                        .children([true,false].map(|up|{
+                            let disabled=if up{i==0}else{i+1==Source::ALL.len()};
+                            div().id(("move",i*2+up as usize)).w(px(38.)).h(px(28.)).flex().items_center().justify_center()
+                            .rounded(px(5.)).child(if up{"↑"}else{"↓"})
+                            .when(disabled,|d|d.opacity(0.25))
+                            .when(!disabled,|d|d.cursor_pointer().hover(move|d|d.bg(theme.hover()))
+                                .on_click(cx.listener(move|this,_,_,cx|{
+                                    if let Some(e)=this.options.as_mut(){e.move_source(i,up);cx.notify()}
+                                })))
+                        }))
+                })))
+            })
+            .when(editor.tab==Tab::Plugins,|panel|panel.child(self.store_view(cx)))
+            .when(editor.tab==Tab::Theme, |panel| {
                 panel
                     .child(div().flex().gap_3().children(
                         [Skin::Prism, Skin::Eleven, Skin::Ten].map(|skin| {
@@ -313,7 +468,7 @@ impl LauncheR {
                             )),
                     )
             })
-            .when(!editor.theme_tab, |panel| {
+            .when(editor.tab==Tab::General, |panel| {
                 panel
                     .child(div().text_sm().text_color(muted).child("LauncheR shortcut"))
                     .child(
@@ -383,18 +538,16 @@ impl LauncheR {
                     .child(
                         chip(
                             "reset",
-                            if editor.theme_tab {
-                                "Reset to Prism"
-                            } else {
-                                "Reset to Win"
-                            },
+                            match editor.tab{Tab::Theme=>"Reset to Prism",Tab::General=>"Reset to Win",Tab::Search=>"Reset order",Tab::Plugins=>"Open file…"},
                         )
-                        .when(!editor.theme_tab && editor.row==2,|d|d.bg(theme.selection()))
+                        .when(editor.tab==Tab::General && editor.row==2,|d|d.bg(theme.selection()))
                         .text_color(muted)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, w, cx| {
                             native::stop_recording();
+                            if this.options.as_ref().is_some_and(|e|e.tab==Tab::Plugins){return this.pick_plugin(None,w,cx)}
                             if let Some(e) = this.options.as_mut() {
-                                e.remember();if e.theme_tab {
+                                e.remember();if e.tab==Tab::Search{e.config.order=Source::ALL.to_vec();}
+                                else if e.tab==Tab::Theme {
                                     e.theme.skin = Skin::Prism;
                                     native::update_corners(this.hwnd, Skin::Prism.radius());
                                 } else {
@@ -428,7 +581,7 @@ impl LauncheR {
             .relative()
             .size_full()
             .track_focus(&self.options_focus)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let Some(e) = this.options.as_mut() else {
                     return;
                 };
@@ -438,15 +591,45 @@ impl LauncheR {
                     "escape" => this.close_options(),
                     "enter" if !event.is_held => this.save_options(cx),
                     "tab" if !event.is_held => {
-                        e.theme_tab = !e.theme_tab;
+                        let idx = TABS.iter().position(|(_, t)| *t == e.tab).unwrap();
+                        e.tab = TABS[(idx
+                            + if event.keystroke.modifiers.shift {
+                                3
+                            } else {
+                                1
+                            })
+                            % 4]
+                        .1;
+                        e.message = None;
                         e.row = 0;
+                        if e.tab == Tab::Plugins {
+                            this.windows = windows::list();
+                            this.check_catalog(None, false, cx);
+                        }
                     }
                     "z" if event.keystroke.modifiers.control => e.undo(),
-                    "up" | "down" if e.theme_tab => e.row = 1 - e.row,
+                    "up" | "down" if matches!(e.tab, Tab::Search | Tab::Plugins) => {
+                        let n = if e.tab == Tab::Search {
+                            Source::ALL.len()
+                        } else {
+                            e.config.plugins.len().max(1)
+                        };
+                        e.row = (e.row + if key == "up" { n - 1 } else { 1 }) % n;
+                    }
+                    "left" | "right" if e.tab == Tab::Search => e.move_source(e.row, key == "left"),
+                    "space" if e.tab == Tab::Plugins && !event.is_held => {
+                        if e.config.plugins.is_empty() {
+                            this.pick_plugin(None, w, cx)
+                        } else {
+                            e.toggle(e.row)
+                        }
+                    }
+                    _ if matches!(e.tab, Tab::Search | Tab::Plugins) => return,
+                    "up" | "down" if e.tab == Tab::Theme => e.row = 1 - e.row,
                     "left" | "a" | "up" => e.step(false),
                     "right" | "d" | "down" => e.step(true),
-                    "space" if !event.is_held => match (e.theme_tab, e.row) {
-                        (true, _) => e.step(true),
+                    "space" if !event.is_held => match (e.tab, e.row) {
+                        (Tab::Theme, _) => e.step(true),
                         (_, 0) => {
                             e.message = None;
                             e.preview = Some("Press your shortcut…".into());
@@ -481,9 +664,20 @@ impl LauncheR {
 mod tests {
     use super::{Editor, Mode, Skin};
     #[test]
+    fn reorder_and_undo() {
+        use super::Source;
+        let mut editor = Editor::default();
+        editor.move_source(0, true);
+        assert!(editor.undo.is_empty());
+        editor.move_source(0, false);
+        assert_eq!(editor.config.order[0], Source::Plugins);
+        editor.undo();
+        assert_eq!(editor.config.order, Source::ALL);
+    }
+    #[test]
     fn undo_changes_in_reverse_order() {
         let mut editor = Editor {
-            theme_tab: true,
+            tab: super::Tab::Theme,
             ..Default::default()
         };
         editor.step(true);

@@ -1,0 +1,14 @@
+{
+  "revision": 2,
+  "plugins": [
+    {
+      "name":"TaskE",
+      "version":"1.0.0",
+      "description":"Open seven TaskE tabs from search or @.",
+      "min_launcher":"0.2.0",
+      "min_app":"0.6.3",
+      "app_tag":"TaskE-0.6.3",
+      "icon":"🧩"
+    }
+  ]
+}

@@ -167,13 +167,11 @@ pub fn supplement(mut entries: Vec<Entry>) -> Vec<Entry> {
 mod tests {
     use super::*;
     #[test]
-    fn only_quick_access_is_capped() {
+    fn search_results_are_not_capped() {
         let apps: Vec<_> = (0..14)
             .map(|i| Entry::new(format!("Tool {i}"), i.to_string()))
             .collect();
         assert_eq!(matches(&apps, "tool", true).len(), 14);
-        assert_eq!(quick(&apps, &[]).len(), 10);
-        assert_eq!(quick(&apps, &["12".into()])[0], 12);
     }
     #[test]
     fn aliases_rank_and_hidden_apps_stay_out_of_recent_and_search() {
@@ -187,7 +185,6 @@ mod tests {
         apps[0].prefs.hidden = true;
         assert_eq!(matches(&apps, "chat", true), [1]);
         assert!(matches(&apps, "discord", true).is_empty());
-        assert_eq!(quick(&apps, &["discord".into()]), [1]);
     }
     #[test]
     fn ranking() {
@@ -221,57 +218,4 @@ mod tests {
         println!("{n} shortcuts, {} total entries", all.len());
         assert!(n > 0 && all.len() > n);
     }
-}
-
-pub fn quick(entries: &[Entry], recent: &[String]) -> Vec<usize> {
-    let mut result = vec![];
-    for path in recent {
-        if let Some(i) = entries
-            .iter()
-            .position(|e| !e.prefs.hidden && &e.target == path)
-        {
-            result.push(i);
-        }
-    }
-    for key in [
-        "calculator",
-        "kalkulator",
-        "terminal",
-        "notepad",
-        "notatnik",
-        "paint",
-        "settings",
-        "ustawienia",
-        "file explorer",
-        "google chrome",
-        "firefox",
-        "visual studio code",
-        "discord",
-        "steam",
-        "spotify",
-        "microsoft edge",
-        "snipping tool",
-        "windows powershell",
-    ] {
-        if let Some(i) = entries.iter().position(|e| !e.prefs.hidden && e.key == key)
-            && !result.contains(&i)
-        {
-            result.push(i);
-        }
-    }
-    for (i, e) in entries.iter().enumerate() {
-        if result.len() >= LIMIT {
-            break;
-        }
-        if !e.prefs.hidden
-            && !result.contains(&i)
-            && !["uninstall", "remove", "help", "odinstaluj"]
-                .iter()
-                .any(|k| e.key.contains(k))
-        {
-            result.push(i)
-        }
-    }
-    result.truncate(LIMIT);
-    result
 }

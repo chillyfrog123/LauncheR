@@ -6,10 +6,18 @@ mod icons;
 mod input;
 mod recorder;
 use std::{collections::HashMap, sync::Arc};
+mod download;
 mod native;
 mod options;
+mod plugins;
+mod results;
 mod search;
+mod store;
+mod store_ui;
+mod windows;
+use results::Hit;
 mod shortcut;
+mod shutdown;
 mod theme;
 use gpui::{prelude::*, *};
 use input::TextInput;
@@ -39,15 +47,19 @@ struct LauncheR {
     prefs: apps::Store,
     app: Option<apps::Editor>,
     options: Option<options::Editor>,
+    shutdown: Option<shutdown::Dialog>,
     options_focus: FocusHandle,
     startup_warning: Option<&'static str>,
     hwnd: HWND,
     input: Entity<TextInput>,
     query: String,
     entries: Vec<Entry>,
-    commands: Vec<&'static commands::Entry>,
+    config: results::Config,
+    windows: Vec<windows::OpenWindow>,
+    picking: bool,
+    store: store::Store,
     scroll: ScrollHandle,
-    hits: Vec<usize>,
+    hits: Vec<Hit>,
     selected: usize,
     loading: bool,
     failed: bool,
@@ -56,7 +68,7 @@ struct LauncheR {
     brand_icon: Arc<RenderImage>,
     command_icon: Arc<RenderImage>,
     icons: HashMap<String, Option<Arc<RenderImage>>>,
-    recent: Vec<String>,
+    history: results::History,
 }
 impl LauncheR {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -76,7 +88,7 @@ impl LauncheR {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, _| {
-            if !window.is_window_active() && native::visible(this.hwnd) {
+            if !this.picking && !window.is_window_active() && native::visible(this.hwnd) {
                 if std::env::args().any(|a| a == "--probe") {
                     eprintln!("lost focus")
                 };
@@ -90,11 +102,18 @@ impl LauncheR {
             hwnd,
             input,
             options: None,
+            shutdown: None,
             options_focus: cx.focus_handle(),
             startup_warning: None,
             query: String::new(),
             entries: vec![],
-            commands: vec![],
+            config: results::Config::load(),
+            windows: vec![],
+            picking: false,
+            store: store::Store {
+                catalog: store::Catalog::cached(),
+                ..Default::default()
+            },
             scroll: ScrollHandle::new(),
             hits: vec![],
             selected: 0,
@@ -105,43 +124,50 @@ impl LauncheR {
             brand_icon: icons::brand_icon(),
             command_icon: icons::command(),
             icons: HashMap::new(),
-            recent: vec![],
+            history: results::History::load(),
         }
     }
     fn rows(&self) -> usize {
-        self.commands.len() + self.hits.len()
+        self.hits.len()
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.commands = commands::matching(&self.query, cx.global::<Theme>().mode);
         self.hits = if self.hidden_view() {
-            self.commands.clear();
             self.entries
                 .iter()
                 .enumerate()
-                .filter_map(|(i, e)| e.prefs.hidden.then_some(i))
+                .filter_map(|(i, e)| e.prefs.hidden.then_some(Hit::App(i)))
                 .collect()
-        } else if self.query.trim_start().starts_with('@') {
-            vec![]
         } else if self.query.trim().is_empty() {
-            search::quick(&self.entries, &self.recent)
+            self.history.quick(&self.entries)
         } else {
-            search::matches(&self.entries, &self.query, self.commands.is_empty())
+            self.config.search(
+                &self.query,
+                &self.entries,
+                &self.windows,
+                cx.global::<Theme>().mode,
+            )
         };
         self.selected = 0;
         self.scroll.set_offset(Point::default());
         self.failed = false;
-        if self.app.is_none() && self.options.is_none() && native::visible(self.hwnd) {
+        if self.shutdown.is_none()
+            && self.app.is_none()
+            && self.options.is_none()
+            && native::visible(self.hwnd)
+        {
             native::resize_results(self.hwnd, self.rows(), cx.global::<Theme>().skin.radius())
         }
         cx.notify();
     }
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_id += 1;
+        self.shutdown = None;
         self.app = None;
         self.options = None;
         native::stop_recording();
         self.input.update(cx, |field, cx| field.reset(window, cx));
         self.query.clear();
+        self.windows = windows::list();
         self.refresh(cx);
         window.focus(&self.input.focus_handle(cx), cx);
         native::show_panel(
@@ -174,9 +200,10 @@ impl LauncheR {
         cx.refresh_windows();
     }
     fn launch(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if i >= self.hits.len() {
-            if let Some(command) = self.commands.get(i - self.hits.len()) {
-                match command.action {
+        let Some(&hit) = self.hits.get(i) else { return };
+        match hit {
+            Hit::Command(action) => {
+                match action {
                     commands::Command::SetMode(next) => self.set_theme(next, window, cx),
                     commands::Command::Hidden => {
                         self.input.update(cx, |field, cx| {
@@ -187,21 +214,58 @@ impl LauncheR {
                         return;
                     }
                     commands::Command::Options => return self.open_options(window, cx),
-                    commands::Command::Quit => return native::quit(),
+                    commands::Command::Shutdown => {
+                        return self.open_confirmation(shutdown::Action::Shutdown, window, cx);
+                    }
+                    commands::Command::Quit => {
+                        return self.open_confirmation(shutdown::Action::Quit, window, cx);
+                    }
                 }
                 self.input.update(cx, |field, cx| field.reset(window, cx));
                 self.query.clear();
                 self.refresh(cx);
             }
-            return;
-        }
 
-        if self.hidden_view() {
-            self.edit_app(i, window, cx);
-            return;
-        }
-        if let Some(&id) = self.hits.get(i) {
-            self.open_target(self.entries[id].target.clone(), true, cx);
+            Hit::App(_) if self.hidden_view() => self.edit_app(i, window, cx),
+            Hit::App(id) => self.open_target(self.entries[id].target.clone(), true, cx),
+            Hit::Window(id) => {
+                if self.windows[id].focus() {
+                    native::hide(self.hwnd)
+                } else {
+                    self.windows = windows::list();
+                    self.refresh(cx);
+                    self.failed = true;
+                    cx.notify();
+                }
+            }
+            Hit::Tab(id, tab) => {
+                let plugin = self.config.plugins[id].clone();
+                let key = format!("plugin/{id}/{tab}");
+                if !self.launching.insert(key.clone()) {
+                    return;
+                }
+                let panel = self.panel_id;
+                let query = self.query.clone();
+                let task = cx.background_spawn(async move { plugin.open(tab) });
+                cx.spawn(async move |this, cx| {
+                    let ok = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.launching.remove(&key);
+                        if this.panel_id == panel
+                            && this.query == query
+                            && native::visible(this.hwnd)
+                        {
+                            if ok {
+                                native::hide(this.hwnd)
+                            } else {
+                                this.failed = true;
+                                cx.notify();
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
         }
     }
 
@@ -216,10 +280,8 @@ impl LauncheR {
             let opened = result.recv().await.unwrap_or(false);
             let _ = this.update(cx, |this, cx| {
                 this.launching.remove(&target);
-                if opened && from_search {
-                    this.recent.retain(|p| p != &target);
-                    this.recent.insert(0, target);
-                    this.recent.truncate(search::LIMIT);
+                if opened {
+                    this.history.launched(target);
                 }
                 // A slow launch must not dismiss a new search or editor.
                 if this.panel_id != panel_id || this.query != query || !native::visible(this.hwnd) {
@@ -272,7 +334,10 @@ impl LauncheR {
     }
 }
 impl Render for LauncheR {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(dialog) = &self.shutdown {
+            return dialog.render(&self.options_focus, window, cx);
+        }
         if self.app.is_some() {
             return self.app_panel(cx);
         }
@@ -325,13 +390,58 @@ impl Render for LauncheR {
                 .when(!selected, |d| d.hover(move |d| d.bg(theme.hover())))
                 .on_click(cx.listener(move |this, _, window, cx| this.launch(i, window, cx)))
         };
-        for (i, &id) in self.hits.iter().enumerate() {
-            let entry = &self.entries[id];
-            let name = entry.name.clone();
-            let target = entry.target.clone();
+        for (i, &hit) in self.hits.iter().enumerate() {
+            let (name, target, detail) = match hit {
+                Hit::Command(action) => {
+                    list = list.child(
+                        row(i)
+                            .child(img(self.command_icon.clone()).size(px(18.)))
+                            .child(div().flex_1().child(action.name()))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(muted)
+                                    .child(action.description()),
+                            ),
+                    );
+                    continue;
+                }
+                Hit::App(id) => {
+                    let e = &self.entries[id];
+                    let label = if self.hidden_view() {
+                        "Hidden"
+                    } else if self.query.trim().is_empty() {
+                        if i == 3 { "Recent" } else { "Frequent" }
+                    } else {
+                        "App"
+                    };
+                    (e.name.clone(), e.target.clone(), label.to_string())
+                }
+                Hit::Window(id) => {
+                    let w = &self.windows[id];
+                    (
+                        w.title.clone(),
+                        w.exe.clone(),
+                        format!("Switch to {}", w.name),
+                    )
+                }
+                Hit::Tab(id, tab) => {
+                    let p = &self.config.plugins[id];
+                    (
+                        p.manifest.tabs[tab].label.clone(),
+                        p.exe.clone(),
+                        if self.query.trim_start().starts_with('@') {
+                            format!("🧩  {}", p.manifest.name)
+                        } else {
+                            p.manifest.name.clone()
+                        },
+                    )
+                }
+            };
             if !self.icons.contains_key(&target) {
                 self.icons.insert(target.clone(), None);
                 let path = target.clone();
+                let target = target.clone();
                 let task = cx.background_spawn(async move { icons::load(&path) });
                 cx.spawn(async move |this, cx| {
                     let icon = task.await;
@@ -342,8 +452,10 @@ impl Render for LauncheR {
                 })
                 .detach();
             }
-            let icon = if let Some(Some(image)) = self.icons.get(&entry.target) {
+            let icon = if let Some(Some(image)) = self.icons.get(&target) {
                 img(image.clone()).size(px(18.)).into_any_element()
+            } else if matches!(hit, Hit::Tab(..)) {
+                div().size(px(18.)).child("🧩").into_any_element()
             } else {
                 div()
                     .size(px(18.))
@@ -361,26 +473,19 @@ impl Render for LauncheR {
                 row(i)
                     .child(icon)
                     .child(div().flex_1().truncate().child(name))
-                    .when(i == self.selected, |d| {
-                        d.child(div().text_color(theme.accent()).child("↵"))
-                    }),
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .max_w(px(210.))
+                            .truncate()
+                            .text_color(if i == self.selected {
+                                theme.accent()
+                            } else {
+                                muted
+                            })
+                            .child(detail),
+                    ),
             );
-        }
-        {
-            for (offset, command) in self.commands.iter().enumerate() {
-                let i = self.hits.len() + offset;
-                list = list.child(
-                    row(i)
-                        .child(img(self.command_icon.clone()).size(px(18.)))
-                        .child(div().flex_1().child(&command.name[1..]))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(muted)
-                                .child(command.action.description()),
-                        ),
-                );
-            }
         }
         if self.rows() == 0 {
             let message = if self.hidden_view() {
@@ -390,7 +495,11 @@ impl Render for LauncheR {
             } else if self.loading {
                 "Looking for apps…"
             } else {
-                "No apps found"
+                if self.query.trim().is_empty() {
+                    "Search for an app to start building Quick Access."
+                } else {
+                    "No results"
+                }
             };
             list = list.child(
                 div()
@@ -463,15 +572,27 @@ impl Render for LauncheR {
                     .child(if self.hidden_view() {
                         "Hidden apps     Enter   Edit"
                     } else if self.query.trim_start().starts_with('@') {
-                        "Commands"
+                        if self.hits.iter().any(|h| matches!(h, Hit::Tab(..))) {
+                            "Commands and plugins"
+                        } else {
+                            "Commands"
+                        }
                     } else {
                         "@   Commands     Shift+Enter   App settings"
                     })
                     .child(if self.failed {
-                        "Couldn’t open this app"
+                        match self.hits.get(self.selected) {
+                            Some(Hit::Tab(..)) => "Check the plugin version",
+                            Some(Hit::Window(_)) => "Couldn't switch windows",
+                            _ => "Couldn't open this app",
+                        }
                     } else if self.rows() == 0 {
                         "Esc   Close"
-                    } else if self.selected >= self.hits.len() {
+                    } else if matches!(self.hits.get(self.selected), Some(Hit::Window(_))) {
+                        "Enter   Switch window"
+                    } else if matches!(self.hits.get(self.selected), Some(Hit::Tab(..))) {
+                        "Enter   Open tab"
+                    } else if matches!(self.hits.get(self.selected), Some(Hit::Command(_))) {
                         "↑ ↓   Navigate       Enter   Run"
                     } else {
                         "↑ ↓   Navigate       Enter   Open"
@@ -528,12 +649,17 @@ fn main() {
                         this.apply_prefs();
                         this.loading = false;
                         let preview = std::env::args().nth(2);
-                        if preview.as_deref() == Some("--app") {
+                        if preview.as_deref() == Some("--shutdown-preview") {
+                            this.open_confirmation(shutdown::Action::Shutdown, w, cx);
+                        } else if preview.as_deref()==Some("--quit-preview"){
+                            this.open_confirmation(shutdown::Action::Quit,w,cx);
+                        } else if preview.as_deref() == Some("--app") {
                             this.show(w, cx);
+                            if this.hits.is_empty() && !this.entries.is_empty(){this.hits.push(Hit::App(0));}
                             this.edit_app(0, w, cx);
-                        }else if preview.as_deref() == Some("--themes") {
+                        }else if matches!(preview.as_deref(),Some("--themes"|"--plugins"|"--search")) {
                             this.open_options(w, cx);
-                            this.options.as_mut().unwrap().theme_tab = true;
+                            this.options.as_mut().unwrap().tab = match preview.as_deref(){Some("--search")=>options::Tab::Search,Some("--plugins")=>options::Tab::Plugins,_=>options::Tab::Theme};
                             cx.notify();
                         } else {
                             let mut theme = *cx.global::<Theme>();
@@ -562,11 +688,13 @@ fn main() {
                     .await;
                 handle
                     .update(cx, |this, w, cx| {
-                        let focused = this.input.focus_handle(cx).is_focused(w);
+                        let focused = if this.shutdown.is_some() || this.options.is_some(){
+                            this.options_focus.is_focused(w)
+                        }else{this.input.focus_handle(cx).is_focused(w)};
                         let result = format!(
                             "visible={visible} foreground={foreground} focused={focused} query={} hits={} commands={} expected_height={} size={:?}",
                             this.query,
-                            this.hits.len(), this.commands.len(), if this.options.is_some() || this.app.is_some() {334} else {native::search_height(this.rows())},
+                            this.hits.len(), this.hits.iter().filter(|h|matches!(h,Hit::Command(_))).count(), if this.shutdown.is_some() {176} else if this.options.is_some() || this.app.is_some() {334} else {native::search_height(this.rows())},
                             w.viewport_size()
                         );
                         std::fs::write("smoke.log", result).unwrap();
@@ -593,6 +721,7 @@ fn main() {
                     let _ = quit.try_send(Event::Quit);
                 });
             }
+            let _=handle.update(cx,|this,_,cx|this.schedule_catalog(cx));
             index(tx.clone());
             while let Ok(event) = rx.recv().await {
                 if matches!(event, Event::Quit | Event::Failed) {

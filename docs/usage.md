@@ -4,7 +4,7 @@ Extract the ZIP before running anything. Double-click LauncheR.exe to try the po
 
 Open Options → Theme to preview Prism, Windows 11 or Windows 10, choose Light or Dark, and click Save. Prism in dark mode is the default. Use @light or @dark to change the theme. The panel uses the Modeldeck Prism palette and requests acrylic blur from Windows. The choice is saved in %LOCALAPPDATA%\LauncheR\theme.txt.
 
-Up to ten results appear at a time in a vertical list centered on the monitor under your pointer. The search box stays above the list as it shrinks. Options opens on the same monitor as the pointer. Tap either Windows key, left-click Start or click the tray icon. Type an app name or initials, navigate with Up and Down, and press Enter. Click a result to launch it. Escape, pressing the shortcut again or switching away closes the panel. Quick Access uses common apps plus selections from this session. Right-click the tray icon for **Options** or **Quit**. Refresh apps is inside Options.
+Up to ten results appear at a time in a vertical list centered on the monitor under your pointer. The search box stays above the list as it shrinks. Options opens on the same monitor as the pointer. Tap either Windows key, left-click Start or click the tray icon. Type an app name or initials, navigate with Up and Down, and press Enter. Click a result to launch it. Escape, pressing the shortcut again or switching away closes the panel. Quick Access shows up to four apps. The first three have the most successful launches through LauncheR, with ties going to the most recent. The fourth is the latest other app. Search launches and app shortcuts count. Switching windows and opening plugin tabs leave the counters alone. The list starts empty, skips hidden apps and persists locally in %LOCALAPPDATA%\LauncheR\usage.json. Right-click the tray icon for **Options** or **Quit**. Refresh apps is inside Options.
 
 ## Keyboard and app settings
 
@@ -14,17 +14,36 @@ Press Shift+Enter on an app. Set up to two searchable aliases, hide or restore t
 
 Choose Record shortcut and hold Ctrl, then D, then S together before releasing to record Ctrl+D+S. Use the same order to launch that app while LauncheR is running. Ctrl+D alone is deferred until release. Use Ctrl or Alt with letters or digits, optionally Shift, or a function key except F12. The shortcut takes priority over other programs, so avoid combinations you already use. Clear removes the shortcut after saving.
 
-In Options, Tab switches General and Theme. On General, use arrows or A/D to move and Space to activate. On Theme, Up/Down switches between the style and color rows. Left/Right or A/D changes the value. Ctrl+Z undoes an unsaved change. Enter saves.
+In Options, Tab and Shift+Tab cycle through General, Theme, Search and Plugins. On General, use arrows or A/D to move and Space to activate. On Theme, Up/Down switches between the style and color rows. Left/Right or A/D changes the value. Ctrl+Z undoes an unsaved change. Enter saves.
+
+## Search
+
+Open **Options → Search** to set result priority. Use the up and down buttons, or select a source with Up/Down and move it with Left/Right. Save applies the order across sessions. Reset order restores Open windows, Plugin tabs, Applications and Commands.
+
+LauncheR checks for windows when you open the panel. Search by title or executable name. For example, type Discord and press Enter on the window result to restore the existing window. Choose the app result to launch the shortcut. Windows on other virtual desktops, hidden tray windows and some elevated apps may be unavailable.
+
+## Plugins
+
+LauncheR ships without any plugin or companion application. Open **@options → Plugins** to check the signed catalog. Select Install or Update and choose Save. The store detects compatible running apps and common install folders. For a portable app, choose Locate app and select its executable. Download opens the application's release page.
+
+**Private testing** requires a separate download of the signed catalog ZIP. Extract it and choose **Open file → catalog.json**. Keep the matching JSON files together. For TaskE, use version 0.6.3 or newer and close older running copies. Select Install or Locate app, then Save. Try `@resources`, `@taske` or `@internet`.
+
+**Updates** run in the background on startup and every six hours for registered store plugins. Check updates refreshes immediately. The online store makes anonymous requests to GitHub and needs a publicly readable catalog for live updates. While private, use Open file to load new signed catalog bundles. A failed network check keeps the last verified catalog and installed plugins available.
+
+**Manage** a plugin by clicking Enabled or Disabled, or choose Remove to unregister it. Choose Save to apply changes. Removing a plugin leaves its app alone. Settings are stored under %LOCALAPPDATA%\LauncheR in search.json.
+
+**Manual plugins** are also supported. Open file can register a trusted custom JSON beside a matching EXE without a catalog signature. Review its path before saving. Only use files from sources you trust.
 
 ## Commands
 
-Type @ to see only commands. Ordinary searches show app names beginning with the query, then other names containing it, then commands in the same order. Scroll or use the arrow keys to reach more results. Initials and fuzzy matches are a fallback when nothing matches directly. Press Enter or click a result to run it.
+Type @ to list built-in commands and enabled plugin tabs. Built-ins appear first in this view. Plugin rows use the app icon and a puzzle-piece badge. Ordinary searches use the source order saved in Search. Scroll or use the arrow keys to reach more results. Initials and fuzzy matches are a fallback when nothing matches directly. Press Enter or click a result to run it.
 
 - In light mode, @dark switches to dark mode.
 - In dark mode, @light switches to light mode.
 - @hidden lists hidden apps. Enter opens their settings. Choose Unhide and save. Hidden apps keep their global shortcuts.
 - @options opens the same settings as the tray menu.
-- @quit exits LauncheR and restores normal Start behavior until you reopen it.
+- @shutdown opens a confirmation with Cancel selected. Use A/D or the arrow keys to select a button, then press Enter. Shutdown unlocks after one second. Esc cancels.
+- @quit asks before exiting LauncheR. Cancel is selected initially. Choose Quit with D or Right and press Enter after one second. Esc cancels. Quit in the tray menu still exits immediately.
 
 ## Changing the shortcut
 
