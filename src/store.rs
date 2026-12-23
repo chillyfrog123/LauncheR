@@ -283,7 +283,7 @@ mod tests {
         let c = Catalog::load(Some(&dir.join("catalog.json")), 0).unwrap();
         let item = &c.plugins[0];
         let exe = PathBuf::from(std::env::var_os("TASKE_TEST_EXE").unwrap());
-        assert_eq!(version(&exe), Some(Version::new(0, 6, 2)));
+        assert_eq!(version(&exe), Some(Version::new(0, 6, 3)));
         let p = item.install(&exe, c.folder.as_deref()).unwrap();
         assert_eq!(p.matches("resources"), [0]);
         assert!(!item.newer(&p));
@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(Catalog::cached().folder, Some(dir));
         assert_eq!(item.detect(&[], Some(&p)), Some(exe));
         let mut next = item.clone();
-        next.min_app = "0.6.3".into();
+        next.min_app = "0.6.4".into();
         assert!(!next.accepts(Path::new(&p.exe)));
     }
     #[test]

@@ -26,7 +26,7 @@ LauncheR checks for windows when you open the panel. Search by title or executab
 
 LauncheR ships without any plugin or companion application. Open **@options → Plugins** to check the signed catalog. Select Install or Update and choose Save. The store detects compatible running apps and common install folders. For a portable app, choose Locate app and select its executable. Download opens the application's release page.
 
-**Private testing** requires a separate download of the signed catalog ZIP. Extract it and choose **Open file → catalog.json**. Keep the matching JSON files together. For TaskE, use version 0.6.2 or newer and close older running copies. Select Install or Locate app, then Save. Try `@resources`, `@taske` or `@internet`.
+**Private testing** requires a separate download of the signed catalog ZIP. Extract it and choose **Open file → catalog.json**. Keep the matching JSON files together. For TaskE, use version 0.6.3 or newer and close older running copies. Select Install or Locate app, then Save. Try `@resources`, `@taske` or `@internet`.
 
 **Updates** run in the background on startup and every six hours for registered store plugins. Check updates refreshes immediately. The online store makes anonymous requests to GitHub and needs a publicly readable catalog for live updates. While private, use Open file to load new signed catalog bundles. A failed network check keeps the last verified catalog and installed plugins available.
 

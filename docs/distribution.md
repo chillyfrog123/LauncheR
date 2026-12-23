@@ -4,7 +4,7 @@ The two application repositories stay private. The distribution repository is ch
 
 ## Build and validate
 
-Run PowerShell 7 from a Visual Studio developer shell with the x64 Windows SDK, stable Rust MSVC, Node.js, Git and GitHub CLI. Build TaskE from its 0.6.2 integration branch or a subsequent compatible release. Use the same version numbers in source.json, the release metadata and packaging scripts.
+Run PowerShell 7 from a Visual Studio developer shell with the x64 Windows SDK, stable Rust MSVC, Node.js, Git and GitHub CLI. Build TaskE from its 0.6.3 integration branch or a subsequent compatible release. Use the same version numbers in source.json, the release metadata and packaging scripts.
 
 ```powershell
 cargo test --locked --release

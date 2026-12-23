@@ -9,7 +9,7 @@ $src="$root/catalog"
 $allow=@('README.md','CONTRIBUTING.md','source.json','catalog.json','TaskE.json','public-key.hex','verify.mjs','.gitattributes','.github/PULL_REQUEST_TEMPLATE.md','.github/workflows/check.yml')
 $packages=[ordered]@{
     'TaskE-v1.0.0'=@('TaskE.json','TaskE-plugin-1.0.0.zip')
-    'TaskE-0.6.2'=@('TaskE-0.6.2-win-x64.zip')
+    'TaskE-0.6.3'=@('TaskE-0.6.3-win-x64.zip')
     'LauncheR-0.2.0'=@('LauncheR-0.2.0-win-x64.zip','SHA256SUMS.txt')
 }
 function Assert-ToolSuccess([string]$operation){if ($LASTEXITCODE -ne 0){throw "$operation failed. No further changes attempted."}}
