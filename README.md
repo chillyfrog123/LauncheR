@@ -9,7 +9,7 @@
 
 ## Start with the apps you use
 
-Open LauncheR on the monitor under your pointer. Before you type, Quick Access shows common apps and recent picks from this session. Start typing to narrow the list. If the name slips your mind, try initials like `wp` for Windows PowerShell.
+Open LauncheR on the monitor under your pointer. Quick Access remembers your three most frequently launched apps and the most recent other app across sessions. Start typing to narrow the list. If the name slips your mind, try initials like `wp` for Windows PowerShell.
 
 | Prism · Dark | Windows 11 · Light |
 | :---: | :---: |
@@ -25,7 +25,7 @@ Each app can have two aliases and a global shortcut. In this example, hold <kbd>
 
 ## Run commands from search
 
-Type `@` to see the available commands. Use `@light` or `@dark` to switch modes, `@hidden` to restore hidden apps, and `@options` to change your settings.
+Type `@` to see built-in commands and enabled plugin tabs. The `@quit` command asks for confirmation before exiting LauncheR. Open **Options → Search** to reorder open windows, plugins, applications and commands. Open **Options → Plugins** to add, disable or remove an optional integration. See the [TaskE plugin](catalog/README.md) for tab searches such as `resources`, `@resources` and `@taske`. Use `@light` or `@dark` to switch modes, `@hidden` to restore hidden apps, and `@options` to change your settings.
 
 <p align="center"><img src="docs/images/commands.png" width="650" alt="Command results for light mode, hidden apps, options and quitting LauncheR"></p>
 

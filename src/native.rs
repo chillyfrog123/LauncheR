@@ -404,6 +404,7 @@ pub const HEIGHT: i32 = TOP + BOTTOM + ROW * crate::search::LIMIT as i32;
 #[derive(Clone, Copy)]
 pub enum Panel {
     Search(usize),
+    Shutdown,
     Options,
 }
 
@@ -414,6 +415,7 @@ fn centered_panel(r: RECT, dpi: u32, panel: Panel) -> (i32, i32, i32, i32) {
     let scale = |v: i32| (v * dpi as i32 + 48) / 96;
     let available = (r.bottom - r.top - 16).max(1);
     let (width, full_height, height, anchor) = match panel {
+        Panel::Shutdown => (410, 176, 176, 88),
         Panel::Options => (530, 334, 334, 167),
         Panel::Search(n) => (
             WIDTH,
@@ -544,8 +546,15 @@ pub fn show_panel(hwnd: HWND, window: &mut gpui::Window, panel: Panel, radius: i
         // rectangle. Reuse the opening coordinates even if the pointer has moved.
         window.on_next_frame(move |_, _| {
             let mut r = RECT::default();
-            if visible(hwnd) && GetWindowRect(hwnd, &mut r) != 0 && (r.left, r.top) != (x, y) {
-                SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_NOSIZE);
+            if visible(hwnd) && GetWindowRect(hwnd, &mut r) != 0 {
+                // Search can already have grown with the user's first keystroke.
+                let fixed = !matches!(panel, Panel::Search(_));
+                let resized = fixed && (r.right - r.left, r.bottom - r.top) != (w, h);
+                if resized || (r.left, r.top) != (x, y) {
+                    let flags = SWP_NOACTIVATE | if resized { 0 } else { SWP_NOSIZE };
+                    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
+                    if resized { clip_panel(hwnd, w, h, dpi, radius); }
+                }
             }
         });
     }
