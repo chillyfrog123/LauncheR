@@ -61,10 +61,10 @@ impl Recorder {
                 self.error = Some("Press one main key with your modifiers.")
             } else if key == VK_F12 {
                 self.error = Some("Windows reserves F12. Try a different key.")
-            } else if matches!(key,VK_A..=VK_Z|VK_0..=VK_9|VK_SPACE|VK_F1..=VK_F24) {
+            } else if matches!(key,VK_A..=VK_Z|VK_0..=VK_9|VK_RETURN|VK_SPACE|VK_F1..=VK_F24) {
                 self.chord.key = key
             } else {
-                self.error = Some("Use a letter, digit, Space or function key.")
+                self.error = Some("Use a letter, digit, Enter, Space or function key.")
             }
             let label = if self.cancel {
                 "Cancel".into()
@@ -119,6 +119,13 @@ mod tests {
             .filter_map(|&k| r.step(k, false))
             .last()
             .unwrap()
+    }
+    #[test]
+    fn hidden_default() {
+        assert_eq!(
+            record(&[VK_LWIN, VK_RETURN]),
+            Update::Done(crate::results::hidden_key())
+        );
     }
     #[test]
     fn app_chord() {

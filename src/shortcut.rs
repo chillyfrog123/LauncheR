@@ -24,7 +24,7 @@ impl Shortcut {
         }
         match self.key {
             VK_F1..=VK_F24 => self.key != VK_F12, // reserved for the debugger
-            VK_SPACE | VK_A..=VK_Z | VK_0..=VK_9 => {
+            VK_RETURN | VK_SPACE | VK_A..=VK_Z | VK_0..=VK_9 => {
                 self.mods & (MOD_CONTROL | MOD_ALT | MOD_WIN) != 0
             }
             _ => false,
@@ -33,6 +33,7 @@ impl Shortcut {
     pub fn key_name(self) -> String {
         match self.key {
             0 => "Win".into(),
+            VK_RETURN => "Enter".into(),
             VK_SPACE => "Space".into(),
             VK_F1..=VK_F24 => format!("F{}", self.key - VK_F1 + 1),
             _ => char::from_u32(self.key.into()).unwrap_or('?').to_string(),

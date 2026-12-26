@@ -53,10 +53,19 @@ pub fn matching(query: &str, current: Mode) -> Vec<&'static Entry> {
     hits
 }
 fn command_matches(entry: &Entry, term: &str, prefix: bool) -> bool {
-    let matches = |name: &str| if prefix { name.starts_with(term) } else { name.contains(term) };
+    let matches = |name: &str| {
+        if prefix {
+            name.starts_with(term)
+        } else {
+            name.contains(term)
+        }
+    };
     matches(&entry.name[1..])
+        || (entry.action == Command::Quit && matches("exit"))
         || (entry.action == Command::Options
-            && ["settings", "preferences", "config"].into_iter().any(matches))
+            && ["settings", "preferences", "config"]
+                .into_iter()
+                .any(matches))
 }
 impl Command {
     pub fn name(self) -> &'static str {
@@ -95,6 +104,8 @@ mod tests {
                 ("@OPT", Command::Options),
                 ("@shutdown", Command::Shutdown),
                 ("@quit", Command::Quit),
+                ("@exit", Command::Quit),
+                ("exit", Command::Quit),
                 (" @Q ", Command::Quit),
             ] {
                 let hits = matching(query, theme);

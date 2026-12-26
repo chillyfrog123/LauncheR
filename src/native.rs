@@ -12,6 +12,7 @@ use windows_sys::{
 
 use crate::shortcut::Shortcut;
 use std::sync::atomic::{AtomicI32, Ordering};
+static PANEL_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static ACTIVE: AtomicI32 = AtomicI32::new(0);
 use crate::recorder::{Recorder, Update};
 use std::sync::Mutex;
@@ -47,6 +48,39 @@ fn capture(key: u16, down: bool) -> bool {
         send(Event::Recorded(update));
     }
     true
+}
+static HIDDEN: AtomicI32 = AtomicI32::new(0);
+pub fn hidden() -> Option<Shortcut> {
+    Shortcut::decode(HIDDEN.load(Ordering::Acquire)).filter(|k| k.key != 0)
+}
+pub fn restore_hidden(hwnd: HWND, previous: Option<Shortcut>) {
+    if let Some(key) = previous {
+        let _ = change_hidden(hwnd, key);
+    } else if let Some(k) = hidden() {
+        unsafe {
+            UnregisterHotKey(hwnd, k.id());
+        }
+        HIDDEN.store(0, Ordering::Release);
+    }
+}
+pub fn change_hidden(hwnd: HWND, next: Shortcut) -> Result<(), &'static str> {
+    if !next.valid() || next.key == 0 || next == active() {
+        return Err("Choose a different Hidden shortcut.");
+    }
+    let old = hidden();
+    if old == Some(next) {
+        return Ok(());
+    }
+    unsafe {
+        if RegisterHotKey(hwnd, next.id(), next.mods | MOD_NOREPEAT, next.key.into()) == 0 {
+            return Err("Hidden shortcut unavailable. Choose another.");
+        }
+        if let Some(old) = old {
+            UnregisterHotKey(hwnd, old.id());
+        }
+    }
+    HIDDEN.store(next.id(), Ordering::Release);
+    Ok(())
 }
 pub fn active() -> Shortcut {
     Shortcut::decode(ACTIVE.load(Ordering::Acquire)).unwrap_or_default()
@@ -113,9 +147,11 @@ pub fn error() {
 pub fn open(target: String) -> async_channel::Receiver<bool> {
     let (tx, rx) = async_channel::bounded(1);
     // A failed spawn closes the channel, reported as a launch failure.
-    let _ = std::thread::Builder::new().name("shell-launch".into()).spawn(move || {
-        let _ = tx.try_send(open_on_worker(&target));
-    });
+    let _ = std::thread::Builder::new()
+        .name("shell-launch".into())
+        .spawn(move || {
+            let _ = tx.try_send(open_on_worker(&target));
+        });
     rx
 }
 
@@ -196,7 +232,10 @@ unsafe extern "system" fn keyboard(code: i32, w: usize, l: isize) -> isize {
             {
                 return 1;
             }
-            if ACTIVE.load(Ordering::Acquire) != 0 && TAP.get().held == 0 {
+            if ACTIVE.load(Ordering::Acquire) != 0
+                && TAP.get().held == 0
+                && !foreground(PANEL_HWND.load(Ordering::Acquire) as HWND)
+            {
                 return CallNextHookEx(null_mut(), code, w, l);
             }
             if data.dwExtraInfo != REPLAY {
@@ -287,6 +326,10 @@ unsafe extern "system" fn subclass(
         if Some(&msg) == RESTART.get() {
             tray(hwnd, NIM_ADD);
         }
+        if msg == WM_HOTKEY && hidden().is_some_and(|k| k.id() == w as i32) {
+            send(Event::Hidden);
+            return 0;
+        }
         if msg == WM_HOTKEY && w as i32 == active().id() && w != 0 {
             send(Event::Toggle);
             return 0;
@@ -334,6 +377,7 @@ pub fn set_events(tx: async_channel::Sender<Event>) {
     let _ = EVENTS.set(tx);
 }
 pub fn install(hwnd: HWND) -> bool {
+    PANEL_HWND.store(hwnd as usize, Ordering::Release);
     hide(hwnd);
     unsafe {
         let _ = RESTART.set(RegisterWindowMessageW(w!("TaskbarCreated")));
@@ -376,6 +420,13 @@ pub fn install(hwnd: HWND) -> bool {
     true
 }
 pub fn remove(hwnd: HWND) {
+    PANEL_HWND.store(0, Ordering::Release);
+    if let Some(k) = hidden() {
+        unsafe {
+            UnregisterHotKey(hwnd, k.id());
+        }
+        HIDDEN.store(0, Ordering::Release);
+    }
     if active().key != 0 {
         unsafe {
             UnregisterHotKey(hwnd, active().id());
@@ -442,19 +493,20 @@ thread_local! {
 }
 
 pub fn search_height(rows: usize) -> i32 {
-    TOP + BOTTOM + ROW * rows.clamp(1, crate::search::LIMIT) as i32
+    TOP + BOTTOM + ROW * rows.clamp(1, 26) as i32
 }
 fn centered_panel(r: RECT, dpi: u32, panel: Panel) -> (i32, i32, i32, i32) {
     let scale = |v: i32| (v * dpi as i32 + 48) / 96;
     let available = (r.bottom - r.top - 16).max(1);
     let (width, full_height, height, anchor) = match panel {
         Panel::Shutdown => (410, 176, 176, 88),
+
         Panel::Options => (530, 334, 334, 167),
         Panel::Search(n) => (
             WIDTH,
-            HEIGHT,
+            HEIGHT.max(search_height(n)),
             search_height(n),
-            TOP + ROW * crate::search::LIMIT as i32 / 2,
+            TOP + ROW * n.clamp(10, 26) as i32 / 2,
         ),
     };
     let w = scale(width).min((r.right - r.left - 16).max(1));
@@ -532,18 +584,10 @@ pub fn resize_results(hwnd: HWND, rows: usize, radius: i32) {
             return;
         }
         let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
-        let (_, _, w, h) = centered_panel(info.rcMonitor, dpi, Panel::Search(rows));
+        let (x, y, w, h) = centered_panel(info.rcMonitor, dpi, Panel::Search(rows));
         let mut r = RECT::default();
         if GetWindowRect(hwnd, &mut r) != 0 && (r.right - r.left, r.bottom - r.top) != (w, h) {
-            if SetWindowPos(
-                hwnd,
-                null_mut(),
-                0,
-                0,
-                w,
-                h,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            ) != 0 {
+            if SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) != 0 {
                 clip_panel(hwnd, w, h, dpi, radius);
             }
         }
@@ -561,7 +605,12 @@ fn notice_rect(work: RECT, dpi: u32) -> (i32, i32, i32, i32) {
 // GPUI normally activates popups on mouse down. Keep a settings draft focused
 // until the notification's click handler decides whether to open Updates.
 unsafe extern "system" fn notice_proc(
-    hwnd: HWND, msg: u32, w: usize, l: isize, _: usize, _: usize,
+    hwnd: HWND,
+    msg: u32,
+    w: usize,
+    l: isize,
+    _: usize,
+    _: usize,
 ) -> isize {
     if msg == WM_MOUSEACTIVATE {
         return MA_NOACTIVATE as isize;
@@ -578,7 +627,9 @@ pub fn show_notice(hwnd: HWND, radius: i32) -> bool {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if GetMonitorInfoW(monitor, &mut info) == 0 { return false; }
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return false;
+        }
         let (mut dpi, mut dy) = (96, 96);
         if windows_sys::Win32::UI::HiDpi::GetDpiForMonitor(monitor, 0, &mut dpi, &mut dy) < 0 {
             dpi = 96;
@@ -587,9 +638,21 @@ pub fn show_notice(hwnd: HWND, radius: i32) -> bool {
         SetWindowSubclass(hwnd, Some(notice_proc), 1, 0);
         SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP as i32);
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        SetWindowLongW(hwnd, GWL_EXSTYLE, ((style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as i32);
-        if SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED) == 0 {
+        SetWindowLongW(
+            hwnd,
+            GWL_EXSTYLE,
+            ((style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as i32,
+        );
+        if SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+        ) == 0
+        {
             return false;
         }
         clip_panel(hwnd, w, h, dpi, radius);
@@ -646,14 +709,16 @@ pub fn show_panel(hwnd: HWND, window: &mut gpui::Window, panel: Panel, radius: i
         }
         // First activation and cross-monitor DPI changes can restore a different
         // rectangle. Reuse the opening coordinates even if the pointer has moved.
-        window.on_next_frame(move |_, _| {
-            let Some((panel, radius)) = OPENING.with(|state| state.get().current(generation)) else {
+        let correct_bounds = move || {
+            let Some((panel, radius)) = OPENING.with(|state| state.get().current(generation))
+            else {
                 return;
             };
             let mut r = RECT::default();
             if visible(hwnd) && GetWindowRect(hwnd, &mut r) != 0 {
                 let (x, y, w, h) = centered_panel(monitor_rect, dpi, panel);
-                let resized = first_frame_needs_resize((r.right - r.left, r.bottom - r.top), (w, h));
+                let resized =
+                    first_frame_needs_resize((r.right - r.left, r.bottom - r.top), (w, h));
                 if resized || (r.left, r.top) != (x, y) {
                     let flags = SWP_NOACTIVATE | if resized { 0 } else { SWP_NOSIZE };
                     if SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags) != 0 && resized {
@@ -661,6 +726,11 @@ pub fn show_panel(hwnd: HWND, window: &mut gpui::Window, panel: Panel, radius: i
                     }
                 }
             }
+        };
+        window.on_next_frame(move |window, _| {
+            correct_bounds();
+            // The first inactive frame can reapply the initial search bounds.
+            window.on_next_frame(move |_, _| correct_bounds());
         });
     }
 }
@@ -679,7 +749,10 @@ mod tests {
         opening.search_rows(10, 12);
         let (panel, _) = opening.current(initial).unwrap();
         assert_eq!(panel, Panel::Search(10));
-        assert!(!first_frame_needs_resize((WIDTH, HEIGHT), (WIDTH, search_height(10))));
+        assert!(!first_frame_needs_resize(
+            (WIDTH, HEIGHT),
+            (WIDTH, search_height(10))
+        ));
         opening.search_rows(2, 8);
         assert_eq!(opening.current(initial), Some((Panel::Search(2), 8)));
         let next = opening.begin(Panel::Options, 8);
@@ -690,7 +763,12 @@ mod tests {
 
     #[test]
     fn notice_stays_inside_scaled_work_area() {
-        let work = RECT {left: -1920, top: -200, right: 0, bottom: 820};
+        let work = RECT {
+            left: -1920,
+            top: -200,
+            right: 0,
+            bottom: 820,
+        };
         assert_eq!(notice_rect(work, 144), (-567, 664, 543, 132));
     }
     use super::*;

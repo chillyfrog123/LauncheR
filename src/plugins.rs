@@ -36,6 +36,23 @@ pub(crate) fn identifier(s: &str) -> bool {
     !s.is_empty() && s.len() <= 48 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
+impl Tab {
+    pub fn display_label(&self) -> &str {
+        let label = self.label.trim();
+        match label.rsplit_once(' ') {
+            Some((name, suffix)) if suffix.eq_ignore_ascii_case("tab") => {
+                let name = name.trim_end();
+                if name.eq_ignore_ascii_case("resource") {
+                    "Resources"
+                } else {
+                    name
+                }
+            }
+            _ => label,
+        }
+    }
+}
+
 impl Plugin {
     pub fn valid(&self) -> bool {
         let m = &self.manifest;
@@ -98,8 +115,9 @@ impl Plugin {
             .iter()
             .enumerate()
             .filter_map(|(i, t)| {
-                let rank = std::iter::once(&t.label)
-                    .chain(&t.aliases)
+                let rank = std::iter::once(t.display_label())
+                    .chain(std::iter::once(t.label.as_str()))
+                    .chain(t.aliases.iter().map(String::as_str))
                     .map(|a| a.to_lowercase())
                     .filter_map(|s| {
                         if s == term {

@@ -5,6 +5,8 @@ use std::{os::windows::process::CommandExt, path::Path, process::Command};
 pub struct Entry {
     pub name: String,
     pub target: String,
+    pub rule: Option<(usize, &'static str)>,
+    pub filtered: bool,
     key: String,
     initials: String,
     pub prefs: crate::apps::Prefs,
@@ -18,6 +20,8 @@ impl Entry {
             .filter_map(|s| s.chars().next())
             .collect();
         Self {
+            rule: crate::filters::identify(&name, &target),
+            filtered: false,
             name,
             target,
             key,
@@ -76,12 +80,13 @@ pub fn matches(entries: &[Entry], query: &str, allow_fallback: bool) -> Vec<usiz
     let mut hits: Vec<_> = entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| !e.prefs.hidden)
+        .filter(|(_, e)| !e.filtered && !e.prefs.excluded())
         .filter_map(|(i, e)| {
             let alias = e
                 .prefs
                 .aliases
                 .iter()
+                .chain(std::iter::once(&e.prefs.rename))
                 .filter_map(|a| {
                     let a = a.to_lowercase();
                     let pos = a.find(&q)?;
@@ -154,10 +159,13 @@ pub fn supplement(mut entries: Vec<Entry>) -> Vec<Entry> {
         "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); Get-StartApps | ConvertTo-Json -Compress"]).output()
         && let Ok(items)=serde_json::from_slice::<Vec<serde_json::Value>>(&out.stdout){
         for item in items {
-            if let (Some(name),Some(id))=(item["Name"].as_str(),item["AppID"].as_str())
-                && !entries.iter().any(|e|e.name.eq_ignore_ascii_case(name)){
+            if let (Some(name),Some(id))=(item["Name"].as_str(),item["AppID"].as_str()){
+                if let Some(entry)=entries.iter_mut().find(|e|e.name.eq_ignore_ascii_case(name)){
+                    if entry.rule.is_none(){entry.rule=crate::filters::identify(name,id);}
+                }else{
                     entries.push(Entry::new(name.into(),format!(r"shell:AppsFolder\{id}")));
                 }
+            }
         }
     }
     sorted(entries)
@@ -179,7 +187,7 @@ mod tests {
             Entry::new("Discord".into(), "discord".into()),
             Entry::new("My Chat".into(), "chat".into()),
         ];
-        apps[0].prefs.aliases = ["Chat".into(), "Squad".into()];
+        apps[0].prefs.aliases = vec!["Chat".into(), "Squad".into()];
         assert_eq!(matches(&apps, "CHAT", true), [0, 1]);
         assert_eq!(matches(&apps, "squa", true), [0]);
         apps[0].prefs.hidden = true;

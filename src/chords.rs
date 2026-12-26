@@ -18,7 +18,14 @@ static STATE: Mutex<State> = Mutex::new(State {
 pub fn install(panel: usize, entries: &[crate::search::Entry]) {
     let bindings = entries
         .iter()
-        .filter_map(|e| Some((e.prefs.shortcut.filter(|c| c.valid())?, e.target.clone())))
+        .flat_map(|e| {
+            e.prefs
+                .shortcuts
+                .iter()
+                .copied()
+                .filter(|c| c.valid())
+                .map(move |c| (c, e.target.clone()))
+        })
         .collect();
     let mut state = STATE.lock().unwrap();
     state.bindings = bindings;
@@ -101,7 +108,10 @@ pub fn process(key: u16, down: bool, tag: usize) -> bool {
         if down
             && state.pending.is_none()
             && mods == MOD_CONTROL
-            && matches!(key, VK_Z | VK_X | VK_C | VK_V | VK_A)
+            && matches!(
+                key,
+                VK_Z | VK_X | VK_C | VK_V | VK_A | VK_W | VK_S | VK_RETURN
+            )
             && native::foreground(state.panel as _)
         {
             return false;

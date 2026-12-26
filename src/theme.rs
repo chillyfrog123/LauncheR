@@ -148,14 +148,14 @@ impl Theme {
         match self.skin {
             Skin::Prism => match self.mode {
                 Mode::Dark => gradient(rgba(0x211d3c9c), rgba(0x11182a88)),
-                Mode::Light => gradient(rgba(0xf6f3ffae), rgba(0xeef7ff9a)),
+                Mode::Light => gradient(rgba(0xffffffff), rgba(0xf3f9fffa)),
             },
             Skin::Eleven => Rgba {
-                a: 0.86,
-                ..self.color(0xf3f6fa, 0x202328)
+                a: if self.mode == Mode::Light { 1. } else { 0.86 },
+                ..self.color(0xfcfdff, 0x202328)
             }
             .into(),
-            Skin::Ten => self.color(0xf2f2f2, 0x202020).into(),
+            Skin::Ten => self.color(0xffffff, 0x202020).into(),
         }
     }
     pub fn selection(self) -> Background {

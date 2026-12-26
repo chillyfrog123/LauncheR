@@ -28,6 +28,8 @@ fn write(file: &str, value: &impl Serialize) -> io::Result<()> {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct History {
+    #[serde(default)]
+    searches: HashMap<String, u64>,
     clock: u64,
     uses: HashMap<String, (u64, u64)>,
 }
@@ -41,22 +43,65 @@ impl History {
         entry.0 = entry.0.saturating_add(1);
         entry.1 = self.clock;
     }
-    pub fn launched(&mut self, target: String) {
+    pub fn rank(
+        &self,
+        cfg: &Config,
+        key: &str,
+        source: Source,
+    ) -> (
+        usize,
+        bool,
+        std::cmp::Reverse<u64>,
+        usize,
+        std::cmp::Reverse<u64>,
+    ) {
+        let (_, last) = self.uses.get(key).copied().unwrap_or_default();
+        let uses = self.searches.get(key).copied().unwrap_or_default();
+        let pin = cfg
+            .pinned
+            .iter()
+            .position(|k| k == key)
+            .unwrap_or(usize::MAX);
+        let prior = cfg.prior.iter().any(|k| k == key);
+        (
+            pin,
+            !prior,
+            std::cmp::Reverse(uses),
+            cfg.order
+                .iter()
+                .position(|s| *s == source)
+                .unwrap_or(usize::MAX),
+            std::cmp::Reverse(last),
+        )
+    }
+    fn searched(&mut self, target: &str) {
+        let count = self.searches.entry(target.into()).or_default();
+        *count = count.saturating_add(1)
+    }
+    pub fn launched(&mut self, target: String, searched: bool) {
+        if searched {
+            self.searched(&target)
+        }
         self.record(target);
         if let Err(e) = write("usage.json", self) {
             eprintln!("Cannot save launch history: {e}")
         }
     }
-    pub fn quick(&self, apps: &[Entry]) -> Vec<Hit> {
+    pub fn quick(&self, apps: &[Entry], count: usize) -> Vec<Hit> {
         let mut used: Vec<_> = apps
             .iter()
             .enumerate()
-            .filter(|(_, a)| !a.prefs.hidden)
+            .filter(|(_, a)| !a.filtered && !a.prefs.excluded())
             .filter_map(|(i, a)| Some((self.uses.get(&a.target)?, i)))
             .collect();
         used.sort_by(|a, b| b.0.cmp(a.0));
-        let mut out: Vec<_> = used.iter().take(3).map(|(_, i)| Hit::App(*i)).collect();
-        if let Some((_, i)) = used.iter().skip(3).max_by_key(|(stats, _)| stats.1) {
+        let frequent = count.saturating_sub(1);
+        let mut out: Vec<_> = used
+            .iter()
+            .take(frequent)
+            .map(|(_, i)| Hit::App(*i))
+            .collect();
+        if let Some((_, i)) = used.iter().skip(frequent).max_by_key(|(stats, _)| stats.1) {
             out.push(Hit::App(*i));
         }
         out
@@ -75,7 +120,7 @@ impl Source {
     pub fn label(self) -> &'static str {
         match self {
             Self::Windows => "Open windows",
-            Self::Plugins => "Plugin tabs",
+            Self::Plugins => "Plugins",
             Self::Apps => "Applications",
             Self::Commands => "Commands",
         }
@@ -83,14 +128,39 @@ impl Source {
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub filters: crate::filters::Filters,
+    #[serde(default = "default_count")]
+    pub count: usize,
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    #[serde(default)]
+    pub prior: Vec<String>,
+    #[serde(default = "hidden_key")]
+    pub hidden_key: crate::shortcut::Shortcut,
     pub order: Vec<Source>,
     pub plugins: Vec<Plugin>,
     #[serde(default)]
     pub updates: crate::updates::Preferences,
 }
+fn default_count() -> usize {
+    10
+}
+pub fn hidden_key() -> crate::shortcut::Shortcut {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    crate::shortcut::Shortcut {
+        mods: MOD_WIN,
+        key: VK_RETURN,
+    }
+}
 impl Default for Config {
     fn default() -> Self {
         Self {
+            filters: Default::default(),
+            count: default_count(),
+            pinned: vec![],
+            prior: vec![],
+            hidden_key: hidden_key(),
             order: Source::ALL.to_vec(),
             plugins: vec![],
             updates: Default::default(),
@@ -104,9 +174,20 @@ pub enum Hit {
     Tab(usize, usize),
     Command(commands::Command),
 }
+impl Hit {
+    pub fn source(self) -> Source {
+        match self {
+            Self::App(_) => Source::Apps,
+            Self::Window(_) => Source::Windows,
+            Self::Command(_) => Source::Commands,
+            Self::Tab(..) => Source::Plugins,
+        }
+    }
+}
 impl Config {
     pub fn load() -> Self {
         let mut c: Self = read("search.json").unwrap_or_default();
+        c.count = c.count.clamp(1, 20);
         c.normalize_order();
         c.plugins.retain(Plugin::valid);
         c
@@ -135,12 +216,10 @@ impl Config {
         let commands = commands::matching(&q, mode);
         let mut result = vec![];
         let command_query = q.strip_prefix('@').map(str::trim_start);
-        let sources = if command_query.is_some() {
-            &[Source::Commands, Source::Plugins][..]
-        } else {
-            &self.order[..]
-        };
-        for &source in sources {
+        for &source in &self.order {
+            if command_query.is_some() && matches!(source, Source::Apps | Source::Windows) {
+                continue;
+            }
             match source {
                 Source::Windows => {
                     let mut matches: Vec<_> = windows
@@ -150,7 +229,7 @@ impl Config {
                             let rank = w.rank(&q)?;
                             if apps
                                 .iter()
-                                .any(|a| a.prefs.hidden && a.name.eq_ignore_ascii_case(&w.name))
+                                .any(|a| a.prefs.excluded() && a.name.eq_ignore_ascii_case(&w.name))
                             {
                                 return None;
                             }
@@ -199,10 +278,28 @@ mod tests {
         let query = |config: &Config, q: &str| config.search(q, &app, &windows, Mode::Dark);
         assert_eq!(query(&c, "@").len(), 12);
         assert_eq!(query(&c, "@taske").len(), 7);
+        let labels: Vec<_> = c.plugins[0]
+            .manifest
+            .tabs
+            .iter()
+            .map(|t| t.display_label())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Resources",
+                "Processes",
+                "Services",
+                "Autostart",
+                "Power",
+                "Internet",
+                "Settings"
+            ]
+        );
         assert_eq!(query(&c, "@resources"), [Hit::Tab(0, 0)]);
         assert_eq!(query(&c, "@ TaskE internet"), [Hit::Tab(0, 5)]);
         assert_eq!(
-            query(&c, "@options")[0],
+            *query(&c, "@options").last().unwrap(),
             Hit::Command(commands::Command::Options)
         );
         assert_eq!(query(&c, "resources")[0], Hit::Tab(0, 0));
@@ -214,17 +311,19 @@ mod tests {
     fn frequent_and_last_distinct_persist() {
         let mut h = History::default();
         let mut apps = ["A", "B", "C", "D", "E", "F"].map(|s| Entry::new(s.into(), s.into()));
-        assert!(h.quick(&apps).is_empty());
+        assert!(h.quick(&apps, 4).is_empty());
         for s in [
             "A", "B", "C", "D", "D", "D", "D", "A", "A", "B", "B", "C", "F", "E", "D",
         ] {
             h.record(s.into());
         }
         let h: History = serde_json::from_slice(&serde_json::to_vec(&h).unwrap()).unwrap();
-        assert_eq!(h.quick(&apps), [3, 1, 0, 4].map(Hit::App));
+        assert_eq!(h.quick(&apps, Config::default().count).len(), 6);
+        assert_eq!(h.quick(&apps, 1), [Hit::App(3)]);
+        assert_eq!(h.quick(&apps, 4), [3, 1, 0, 4].map(Hit::App));
         apps[3].prefs.hidden = true;
-        assert_eq!(h.quick(&apps), [1, 0, 2, 4].map(Hit::App));
-        assert_eq!(h.quick(&apps[..2]), [1, 0].map(Hit::App));
+        assert_eq!(h.quick(&apps, 4), [1, 0, 2, 4].map(Hit::App));
+        assert_eq!(h.quick(&apps[..2], 4), [1, 0].map(Hit::App));
     }
     #[test]
     fn preserve_custom_priority_when_sources_are_added() {
@@ -264,4 +363,38 @@ mod tests {
         apps[0].prefs.hidden = true;
         assert!(c.search("discord", &apps, &windows, Mode::Dark).is_empty());
     }
+}
+
+#[test]
+fn pin_prior_frequency_and_order() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.count, 10);
+    let mut h = History::default();
+    h.searched("often");
+    h.record("often".into());
+    h.searched("often");
+    h.record("often".into());
+    h.searched("new");
+    h.record("new".into());
+    cfg.prior.push("boost".into());
+    cfg.pinned.push("fixed".into());
+    let mut keys = ["new", "boost", "often", "fixed"];
+    keys.sort_by_key(|k| h.rank(&cfg, k, Source::Apps));
+    assert_eq!(keys, ["fixed", "boost", "often", "new"]);
+    assert!(h.rank(&cfg, "a", Source::Windows) < h.rank(&cfg, "b", Source::Apps));
+}
+
+#[test]
+fn filtered_apps_stay_out_of_home_and_search_but_windows_stay() {
+    let mut h = History::default();
+    let mut app = Entry::new("Discord".into(), "discord.lnk".into());
+    h.record(app.target.clone());
+    app.filtered = true;
+    let apps = [app];
+    let c = Config::default();
+    assert!(h.quick(&apps, 10).is_empty());
+    assert_eq!(
+        c.search("discord", &apps, &[crate::windows::discord()], Mode::Dark),
+        [Hit::Window(0)]
+    );
 }

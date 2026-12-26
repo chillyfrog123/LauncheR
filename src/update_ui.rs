@@ -94,8 +94,7 @@ impl LauncheR {
         let editor = self.options.as_ref().unwrap();
         let theme = editor.theme;
         let prefs = editor.config.updates;
-        let accent = theme.accent();
-        let radius = px(theme.skin.radius().min(7) as f32);
+
         let busy = self.updates.busy.is_some();
         let dirty = editor.dirty(*cx.global::<Theme>(), &self.config);
         let available = self.updates.release.as_ref();
@@ -119,117 +118,60 @@ impl LauncheR {
                     "Check GitHub for a new version".into()
                 }
             });
-        let toggle = |row: usize, title: &'static str, enabled: bool| {
-            div()
-                .id(("update-toggle", row))
-                .flex()
-                .items_center()
-                .justify_between()
-                .h(px(48.))
-                .px_2()
-                .rounded(radius)
-                .cursor_pointer()
-                .when(editor.row == row, |d| d.bg(theme.selection()))
-                .hover(move |d| d.bg(theme.hover()))
-                .child(
-                    div().text_sm().child(title),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_xs().text_color(theme.muted()).child(if enabled {
-                            "On"
-                        } else {
-                            "Off"
-                        }))
-                        .child(
-                            div()
-                                .w(px(35.))
-                                .h(px(19.))
-                                .rounded_full()
-                                .px(px(3.))
-                                .flex()
-                                .items_center()
-                                .bg(if enabled { accent } else { theme.line() })
-                                .when(enabled, |d| d.justify_end())
-                                .child(div().size(px(13.)).rounded_full().bg(if enabled {
-                                    theme.color(0xffffff, 0x15122c)
-                                } else {
-                                    theme.muted()
-                                })),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(e) = &mut this.options {
-                        e.toggle_update(row);
-                        cx.notify();
-                    }
-                }))
-        };
-        let button = |row: usize, label: &'static str, enabled: bool| {
-            div()
-                .id(("update-action", row))
-                .flex()
-                .items_center()
-                .h(px(32.))
-                .px_2()
-                .rounded(radius)
-                .border_1()
-                .text_size(px(13.))
-                .border_color(if editor.row == row {
-                    accent
-                } else {
-                    theme.edge()
-                })
-                .when(editor.row == row, |d| d.bg(theme.selection()))
-                .when(enabled, |d| {
-                    d.cursor_pointer().hover(move |d| d.bg(theme.hover()))
-                })
-                .when(!enabled, |d| d.opacity(0.55))
-                .child(label)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(toggle(0, "Check automatically", prefs.automatic))
+        options::section()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(35.))
-                    .px_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("LauncheR {CURRENT}")),
-                    )
-                    .child(
-                        button(1, "Check now", !busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
-                    )
-                    .when(available.is_some(), |d| {
-                        d.child(
-                            button(2, "Update & restart", can_install)
-                                .bg(accent)
-                                .text_color(theme.color(0xffffff, 0x15122c))
-                                .border_color(if editor.row == 2 { theme.ink() } else { accent })
-                                .hover(move |d| d.bg(accent))
-                                .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
-                        )
-                    }),
+                editor
+                    .setting_row(0)
+                    .id("auto-updates")
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(theme.hover()))
+                    .child(options::label("Check automatically"))
+                    .child(options::switch(theme, prefs.automatic))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(e) = this.options.as_mut() {
+                            e.focus_row(0);
+                            e.toggle_update(0);
+                            cx.notify()
+                        }
+                    })),
             )
             .child(
+                editor
+                    .setting_row(1)
+                    .child(options::label(format!("LauncheR {CURRENT}")))
+                    .child(
+                        options::control(theme, "check-now", false)
+                            .child("Check now")
+                            .when(busy, |d| d.opacity(0.5))
+                            .when(!busy, |d| {
+                                d.on_click(cx.listener(|this, _, _, cx| this.check_updates(cx)))
+                            }),
+                    ),
+            )
+            .when(available.is_some(), |panel| {
+                panel.child(
+                    editor
+                        .setting_row(2)
+                        .child(options::label("New version"))
+                        .child(
+                            options::control(theme, "install-update", false)
+                                .child("Update & restart")
+                                .when(!can_install, |d| d.opacity(0.5))
+                                .when(can_install, |d| {
+                                    d.on_click(
+                                        cx.listener(|this, _, _, cx| this.install_update(cx)),
+                                    )
+                                }),
+                        ),
+                )
+            })
+            .child(
                 div()
-                    .px_2()
+                    .px_3()
+                    .py_1()
                     .text_size(px(13.))
-                    .text_color(if available.is_some() || self.updates.error.is_some() {
-                        accent
+                    .text_color(if self.updates.error.is_some() {
+                        theme.accent()
                     } else {
                         theme.muted()
                     })

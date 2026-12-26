@@ -3,6 +3,41 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use store::{Catalog, Item};
 
+#[derive(Clone)]
+enum Control {
+    Check,
+    Open,
+    Toggle(usize),
+    Remove(usize),
+    Install(Item, PathBuf, bool),
+    Locate(Item),
+    Download(Item),
+}
+impl Control {
+    fn label(&self, e: &options::Editor) -> &'static str {
+        match self {
+            Self::Check => "Check updates",
+            Self::Open => "Open file…",
+            Self::Toggle(i) => {
+                if e.config.plugins[*i].enabled {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                }
+            }
+            Self::Remove(_) => "Remove",
+            Self::Install(_, _, true) => "Update",
+            Self::Install(..) => "Install",
+            Self::Locate(_) => "Locate app",
+            Self::Download(_) => "Download app",
+        }
+    }
+}
+struct PluginLine {
+    name: String,
+    detail: String,
+    controls: Vec<Control>,
+}
 impl LauncheR {
     pub(super) fn reconnect_plugins(&mut self, cx: &mut Context<Self>) {
         if !self.config.plugins.iter().any(|p| p.needs_discovery()) {
@@ -145,108 +180,55 @@ impl LauncheR {
         .detach();
         cx.notify()
     }
-    pub(super) fn store_view(&self, cx: &mut Context<Self>) -> AnyElement {
+
+    fn plugin_lines(&self) -> Vec<PluginLine> {
         let e = self.options.as_ref().unwrap();
-        let theme = e.theme;
-        let muted = theme.muted();
-        let accent = theme.accent();
-        let mut rows = div().id("store-list").overflow_y_scroll().h(px(124.));
-        let button = |key: &'static str, i: usize, text: &'static str| {
-            div()
-                .id((key, i))
-                .px_2()
-                .py_1()
-                .rounded(px(5.))
-                .cursor_pointer()
-                .text_xs()
-                .text_color(accent)
-                .hover(move |d| d.bg(theme.hover()))
-                .child(text)
-        };
-        let row = || {
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .h(px(60.))
-                .px_2()
-                .rounded(px(6.))
-        };
-        let title = |name: String, detail: String| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_sm().truncate().child(name))
-                .child(div().text_xs().text_color(muted).truncate().child(detail))
+        let mut lines = vec![PluginLine {
+            name: String::new(),
+            detail: String::new(),
+            controls: vec![Control::Check, Control::Open],
+        }];
+        let add = |line: &mut PluginLine, item: &Item, installed: Option<&plugins::Plugin>| {
+            if !item.launcher_ok() {
+                line.detail = format!("Needs LauncheR {}", item.min_launcher);
+                return;
+            }
+            if let Some(path) = item.detect(&self.windows, installed) {
+                line.controls
+                    .push(Control::Install(item.clone(), path, installed.is_some()));
+            } else {
+                line.detail = format!("Requires {} {} or later", item.name, item.min_app);
+                line.controls.extend([
+                    Control::Locate(item.clone()),
+                    Control::Download(item.clone()),
+                ])
+            }
         };
         for (i, p) in e.config.plugins.iter().enumerate() {
-            let item = self
+            let mut line = PluginLine {
+                name: format!(
+                    "{}  ·  {}",
+                    p.manifest.name,
+                    p.version.as_deref().unwrap_or("local")
+                ),
+                detail: p.exe.clone(),
+                controls: vec![Control::Toggle(i)],
+            };
+            if let Some(item) = self
                 .store
                 .catalog
                 .plugins
                 .iter()
-                .find(|item| item.name.eq_ignore_ascii_case(&p.manifest.name));
-            let version = p.version.as_deref().unwrap_or("local");
-            let mut line = row()
-                .when(i == e.row, |d| d.bg(theme.selection()))
-                .child(img(self.plugin_icon.clone()).size(px(22.)))
-                .child(title(
-                    format!("{}   ·   {}", p.manifest.name, version),
-                    p.exe.clone(),
-                ));
-            if let Some(item) = item {
-                let item = item.clone();
-                let path = PathBuf::from(&p.exe);
-                if !item.launcher_ok() {
-                    line = line.child(div().text_xs().child("Update LauncheR"))
-                } else if item.newer(p) || !item.accepts(&path) {
-                    if let Some(path) = item.detect(&self.windows, Some(p)) {
-                        line = line.child(button("update", i, "Update").on_click(cx.listener(
-                            move |this, _, _, cx| this.install_item(item.clone(), path.clone(), cx),
-                        )));
-                    } else {
-                        let url = item.app_url();
-                        line = line
-                            .child(button("locate", i, "Locate app").on_click(cx.listener(
-                                move |this, _, w, cx| this.pick_plugin(Some(item.clone()), w, cx),
-                            )))
-                            .child(
-                                button("get-app", i, "Download app")
-                                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
-                            );
-                    }
+                .find(|it| it.name.eq_ignore_ascii_case(&p.manifest.name))
+            {
+                if item.newer(p) || !item.accepts(std::path::Path::new(&p.exe)) {
+                    add(&mut line, item, Some(p))
                 }
             }
-            rows = rows.child(
-                line.child(
-                    button("toggle", i, if p.enabled { "Enabled" } else { "Disabled" }).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(e) = this.options.as_mut() {
-                                e.toggle(i);
-                                cx.notify()
-                            }
-                        }),
-                    ),
-                )
-                .child(
-                    button("remove", i, "Remove")
-                        .text_color(muted)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(e) = this.options.as_mut() {
-                                e.remember();
-                                e.config.plugins.remove(i);
-                                e.row = 0;
-                                cx.notify()
-                            }
-                        })),
-                ),
-            );
+            line.controls.push(Control::Remove(i));
+            lines.push(line)
         }
-        let mut available = 0;
-        for (i, item) in self.store.catalog.plugins.iter().enumerate() {
+        for item in &self.store.catalog.plugins {
             if e.config
                 .plugins
                 .iter()
@@ -254,68 +236,124 @@ impl LauncheR {
             {
                 continue;
             }
-            available += 1;
-            let item = item.clone();
-            let found = item.detect(&self.windows, None);
-            let detail = if found.is_none() {
-                format!("Requires {} {} or later", item.name, item.min_app)
-            } else {
-                item.description.clone()
+            let mut line = PluginLine {
+                name: format!("{}  ·  {}", item.name, item.version),
+                detail: item.description.clone(),
+                controls: vec![],
             };
-            let mut line = row()
-                .child(img(self.plugin_icon.clone()).size(px(22.)))
-                .child(title(format!("{}   ·   {}", item.name, item.version), detail));
-            if !item.launcher_ok() {
-                line = line.child(
-                    div()
-                        .text_xs()
-                        .child(format!("Needs LauncheR {}", item.min_launcher)),
-                )
-            } else if let Some(exe) = found {
-                line = line.child(
-                    button("install", i, "Install")
-                        .bg(theme.selection())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.install_item(item.clone(), exe.clone(), cx)
-                        })),
-                );
-            } else {
-                let url = item.app_url();
-                let label = format!("Download {}", item.name);
-                line = line
-                    .child(button("browse", i, "Locate app").on_click(cx.listener(
-                        move |this, _, w, cx| this.pick_plugin(Some(item.clone()), w, cx),
-                    )))
-                    .child(
-                        button("get", i, "")
-                            .child(label)
-                            .bg(theme.selection())
-                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
-                    );
-            }
-            rows = rows.child(line);
+            add(&mut line, item, None);
+            lines.push(line)
         }
-        if e.config.plugins.is_empty() && available == 0 {
+        lines
+    }
+    fn use_control(&mut self, control: Control, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.options.as_mut() else {
+            return;
+        };
+        match control {
+            Control::Check => {
+                e.message = None;
+                self.check_catalog(None, true, cx)
+            }
+            Control::Open => self.pick_plugin(None, w, cx),
+            Control::Toggle(i) => {
+                e.toggle(i);
+                e.row = i + 1;
+                e.column = 0;
+            }
+            Control::Remove(i) => {
+                if i < e.config.plugins.len() {
+                    e.remember();
+                    e.config.plugins.remove(i);
+                    e.row = 0;
+                    e.column = 0;
+                }
+            }
+            Control::Locate(item) => self.pick_plugin(Some(item), w, cx),
+            Control::Download(item) => cx.open_url(&item.app_url()),
+            Control::Install(item, path, _) => self.install_item(item, path, cx),
+        }
+        cx.notify()
+    }
+    pub(super) fn plugin_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let lines = self.plugin_lines();
+        let e = self.options.as_mut().unwrap();
+        e.row = e.row.min(lines.len() - 1);
+        let controls = &lines[e.row].controls;
+        let n = controls.len().max(1);
+        match key {
+            "up" | "down" => {
+                e.row = (e.row + if key == "up" { lines.len() - 1 } else { 1 }) % lines.len();
+                e.column = 0;
+                if e.row > 0 {
+                    e.plugin_scroll.scroll_to_item(e.row - 1)
+                }
+            }
+            "left" | "right" => e.column = (e.column + if key == "left" { n - 1 } else { 1 }) % n,
+            "space" => {
+                if let Some(action) = controls.get(e.column) {
+                    self.use_control(action.clone(), w, cx)
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn store_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let e = self.options.as_ref().unwrap();
+        let theme = e.theme;
+        let muted = theme.muted();
+        let lines = self.plugin_lines();
+        let mut rows = div()
+            .id("store-list")
+            .overflow_y_scroll()
+            .track_scroll(&e.plugin_scroll)
+            .flex_1()
+            .min_h_0();
+        let controls = |i: usize| {
+            div()
+                .flex()
+                .gap_1()
+                .children(lines[i].controls.iter().enumerate().map(|(j, control)| {
+                    let action = control.clone();
+                    options::control(
+                        theme,
+                        ("plugin-action", i * 8 + j),
+                        e.in_rows && e.row == i && e.column == j,
+                    )
+                    .px(px(6.))
+                    .text_size(px(12.))
+                    .child(control.label(e))
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.use_control(action.clone(), w, cx)),
+                    )
+                }))
+        };
+        let title = |name: String, detail: String| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .line_height(px(16.))
+                .child(div().text_size(px(14.)).truncate().child(name))
+                .child(div().text_xs().text_color(muted).truncate().child(detail))
+        };
+
+        for (i, line) in lines.iter().enumerate().skip(1) {
             rows = rows.child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .child(div().text_sm().child(if self.store.checking {
-                        "Checking GitHub…"
-                    } else {
-                        "No plugins installed"
-                    }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("Open a signed catalog or a trusted plugin JSON from disk."),
-                    ),
-            );
+                e.setting_row(i)
+                    .mb_1()
+                    .gap_1()
+                    .child(img(self.plugin_icon.clone()).size(px(22.)))
+                    .child(title(line.name.clone(), line.detail.clone()))
+                    .child(controls(i)),
+            )
+        }
+        if lines.len() == 1 {
+            rows = rows.child(options::empty(
+                theme,
+                "No plugins installed. Open a file or check for updates.",
+            ))
         }
         let status = if self.store.installing.is_some() {
             "Verifying plugin…"
@@ -332,31 +370,11 @@ impl LauncheR {
                     "Plugin catalog · verified"
                 })
         };
-        div()
-            .flex()
-            .flex_col()
+        options::section()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .min_w_0()
-                            .flex_1()
-                            .text_color(muted)
-                            .child(status),
-                    )
-                    .child(button("check", 0, "Check updates").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if let Some(e) = this.options.as_mut() {
-                                e.message = None
-                            }
-                            this.check_catalog(None, true, cx)
-                        },
-                    ))),
+                e.setting_row(0)
+                    .child(title("Plugin catalog".into(), status.into()))
+                    .child(controls(0)),
             )
             .child(rows)
             .into_any_element()
