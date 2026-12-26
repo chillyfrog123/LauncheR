@@ -139,9 +139,8 @@ impl LauncheR {
         }
     }
     fn rows(&self) -> usize {
-        self.hits.len().min(self.config.count)
-            + self.headers(self.config.count).div_ceil(2)
-            + self.menu.as_ref().map_or(0, |m| m.height())
+        let rows = self.hits.len().min(self.config.count) + self.headers(self.config.count).div_ceil(2);
+        rows.max(self.menu.as_ref().map_or(0, |m| m.min_rows()))
     }
     fn header(&self, i: usize) -> bool {
         !self.query.trim().is_empty()
@@ -516,9 +515,6 @@ impl Render for LauncheR {
                                     .child(action.description()),
                             ),
                     );
-                    if self.menu.is_some() && i == self.selected {
-                        list = list.child(self.menu_view(cx));
-                    }
                     continue;
                 }
                 Hit::App(id) => {
@@ -600,9 +596,6 @@ impl Render for LauncheR {
                             .child(detail),
                     ),
             );
-            if self.menu.is_some() && i == self.selected {
-                list = list.child(self.menu_view(cx));
-            }
         }
         if self.hits.is_empty() {
             let message = if self.hidden_view() {
@@ -720,6 +713,7 @@ impl Render for LauncheR {
                         "↑ ↓   Navigate       Enter   Open"
                     }),
             )
+            .when_some(self.menu.as_ref(), |root, menu| root.child(self.menu_view(menu, cx)))
             .into_any_element()
     }
 }
@@ -786,7 +780,7 @@ fn main() {
                             this.show(w, cx);
                             if this.hits.is_empty() && !this.entries.is_empty(){this.hits.push(Hit::App(0));}
                             this.open_menu(0,w,cx);
-                            if this.menu.is_some(){if let Some(row)=["--aliases","--shortcuts","--rename"].iter().position(|v|Some(*v)==preview.as_deref()){this.choose_menu(row+1,w,cx)}}
+                            this.preview_editor(preview.as_deref().unwrap_or_default(), w, cx);
                         }else if preview.as_deref() == Some("--updates") {
                             this.open_updates(w,cx);
                         }else if preview.as_deref() == Some("--update-notice") {
@@ -819,7 +813,8 @@ fn main() {
                 }
                 if std::env::args().nth(3).as_deref()==Some("--actions"){
                     cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
-                    let _=handle.update(cx,|this,w,cx|this.open_menu(0,w,cx));
+                    let index = std::env::args().nth(4).and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let _ = handle.update(cx, |this, w, cx| this.open_menu(index, w, cx));
                 }
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(1900))

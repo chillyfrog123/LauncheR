@@ -10,7 +10,7 @@ Tap Win, left-click Start or click the tray icon. Type an app name or initials, 
 
 Tab and Shift+Tab cycle through results. Up and Down work while searching. Left and Right cycle when the field is empty and move the caret when editing text.
 
-Press **Shift+Enter** on an app, plugin result or command to open actions underneath it. **Info** shows the app launch path, plugin details or command description. **Pin** keeps a result at the top of Quick Access and matching searches. **Prior** boosts a match above ordinary results. Use the same menu to remove either setting. Windows cannot be pinned.
+Press **Shift+Enter** on an app, plugin result or command to open a dropdown over the results. Use W/S or the arrow keys to navigate, Enter to select and Esc to go back. **Info** shows the app launch path, plugin details or command description. **Pin** keeps a result at the top of Quick Access and matching searches. **Prior** boosts a match above ordinary results. Use the same menu to remove either setting. Windows cannot be pinned.
 
 App actions include Hide, Aliases, Shortcuts, Rename and Blacklist. Hide moves an app to Hidden. Blacklist excludes it from both lists. Enter confirms each new alias or recorded shortcut and Ctrl+Enter saves the list.
 
